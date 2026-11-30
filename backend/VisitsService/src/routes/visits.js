@@ -8,6 +8,7 @@ const { authenticateToken, requireRole, requireTerritoryAccess } = require('../m
 const prisma = require('../utils/prisma');
 const { logAction } = require('../utils/auditLog');
 const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
+const { isTransferRecipientExcluded } = require('../../../shared/transfer-routing');
 const { calculateDistance } = require('../utils/gps');
 const { ACCEPTED_LOCATION_STATUSES, COMPLETED_VISIT_STATUSES } = require('../../../shared/visit-coverage');
 
@@ -189,15 +190,17 @@ async function moolaDistrictForAgent(agent, location = null) {
   return prisma.territory.findFirst({ where: { type: 'DISTRICT', isActive: true, name: { equals: districtName, mode: 'insensitive' } }, select: { id: true, name: true, type: true, isActive: true } });
 }
 
-async function moolaTransferTargets(excludedTerritoryIds = []) {
+async function moolaTransferTargets(excludedTerritoryIds = [], { excludeTrainingRecipient = true } = {}) {
   const assignments = await prisma.tcTerritoryAssignment.findMany({
     where: { isActive: true, territoryId: { notIn: excludedTerritoryIds }, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } },
-    include: { territory: { select: { id: true, name: true, parent: { select: { name: true } } } }, tc: { select: { id: true, firstName: true, lastName: true } } },
+    include: { territory: { select: { id: true, name: true, parent: { select: { name: true } } } }, tc: { select: { id: true, firstName: true, lastName: true, username: true } } },
   });
   const targets = new Map();
   for (const assignment of assignments) {
+    if (excludeTrainingRecipient && isTransferRecipientExcluded(assignment.tc)) continue;
     const target = targets.get(assignment.territoryId) || { id: assignment.territoryId, name: assignment.territory.name, province: assignment.territory.parent?.name || '', coordinators: [] };
-    if (!target.coordinators.some((coordinator) => coordinator.id === assignment.tc.id)) target.coordinators.push(assignment.tc);
+    const coordinator = { id: assignment.tc.id, firstName: assignment.tc.firstName, lastName: assignment.tc.lastName };
+    if (!target.coordinators.some((existing) => existing.id === coordinator.id)) target.coordinators.push(coordinator);
     targets.set(assignment.territoryId, target);
   }
   return [...targets.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -477,7 +480,7 @@ router.post('/moola-plus/agents/:externalAgentId/admin-transfer', authenticateTo
     ]);
     if (!agent) return res.status(404).json({ error: 'Moola Plus agent not found.' });
     const source = await moolaDistrictForAgent(agent, location);
-    const destination = await prisma.tcTerritoryAssignment.findFirst({ where: { territoryId: toTerritoryId, tcId: recipientTcId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } }, select: { territory: { select: { id: true, name: true } }, tc: { select: { id: true, firstName: true, lastName: true } } } });
+    const destination = await prisma.tcTerritoryAssignment.findFirst({ where: { territoryId: toTerritoryId, tcId: recipientTcId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } }, select: { territory: { select: { id: true, name: true } }, tc: { select: { id: true, firstName: true, lastName: true, username: true } } } });
     if (!destination || toTerritoryId === source?.id) return res.status(400).json({ error: 'Choose an active TC assigned to a different district.' });
     const { transfer, supersededMoves } = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, externalAgentId, 'AGENT_MOVE');
@@ -514,8 +517,9 @@ router.post('/moola-plus/agents/:externalAgentId/transfer', authenticateToken, r
     const fromTerritory = await moolaDistrictForAgent(agent, location);
     if (!fromTerritory || !(req.user.assignedTerritories || []).includes(fromTerritory.id)) return res.status(403).json({ error: 'This agent is outside your assigned district.' });
     if (location?.isOnHold) return res.status(409).json({ error: 'This agent is on hold until an administrator assigns a new coordinator.' });
-    const destination = await prisma.tcTerritoryAssignment.findFirst({ where: { territoryId: toTerritoryId, tcId: recipientTcId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } }, select: { territory: { select: { id: true, name: true } }, tc: { select: { id: true, firstName: true, lastName: true } } } });
+    const destination = await prisma.tcTerritoryAssignment.findFirst({ where: { territoryId: toTerritoryId, tcId: recipientTcId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } }, select: { territory: { select: { id: true, name: true } }, tc: { select: { id: true, firstName: true, lastName: true, username: true } } } });
     if (!destination || toTerritoryId === fromTerritory.id || (req.user.assignedTerritories || []).includes(toTerritoryId)) return res.status(400).json({ error: 'Choose an active TC assigned to a different district.' });
+    if (isTransferRecipientExcluded(destination.tc)) return res.status(400).json({ error: 'Choose an eligible coordinator from the destination list.' });
     const transfer = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, externalAgentId, 'AGENT_MOVE');
       const [pending, relocation] = await Promise.all([
@@ -540,8 +544,22 @@ router.post('/moola-plus/agents/:externalAgentId/transfer', authenticateToken, r
 
 router.get('/moola-plus/transfer-inbox', authenticateToken, requireTerritoryAccess, requireRole('TC'), async (req, res) => {
   try {
-    const transfers = await prisma.moolaAgentTransfer.findMany({ where: { recipientTcId: req.user.id, status: 'PENDING', acceptedAt: null }, include: { fromTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } }, toTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } }, requestedByTc: { select: { id: true, firstName: true, lastName: true, phoneNumber: true } } }, orderBy: { requestedAt: 'asc' } });
-    res.json(transfers);
+    const assignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId: req.user.id, isActive: true }, select: { territoryId: true } });
+    const assignedDistrictIds = [...new Set(assignments.map(({ territoryId }) => territoryId))];
+    const transfers = await prisma.moolaAgentTransfer.findMany({
+      where: { status: 'PENDING', acceptedAt: null, OR: [
+        { recipientTcId: req.user.id },
+        ...(assignedDistrictIds.length ? [{ toTerritoryId: { in: assignedDistrictIds } }] : []),
+      ] },
+      include: {
+        fromTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
+        toTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
+        requestedByTc: { select: { id: true, firstName: true, lastName: true, phoneNumber: true } },
+        recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
+      },
+      orderBy: { requestedAt: 'asc' },
+    });
+    res.json(isTransferRecipientExcluded(req.user) ? [] : transfers.filter((transfer) => transfer.recipientTcId === req.user.id || isTransferRecipientExcluded(transfer.recipientTc)));
   } catch (error) {
     console.error('Moola transfer inbox error:', error.code || error.name);
     res.status(500).json({ error: 'Could not load incoming Moola Plus transfers.' });
@@ -554,23 +572,33 @@ router.put('/moola-plus/transfer-requests/:id/review', authenticateToken, requir
     if (!['ACCEPT', 'REJECT'].includes(decision)) return res.status(400).json({ error: 'Choose whether to accept or reject this transfer.' });
     const reviewNote = String(req.body.note || '').trim().slice(0, 500) || null;
     if (decision === 'REJECT' && !reviewNote) return res.status(400).json({ error: 'Enter a reason for rejecting this transfer.' });
-    const transfer = await prisma.moolaAgentTransfer.findUnique({ where: { id: req.params.id } });
-    if (!transfer || transfer.recipientTcId !== req.user.id || transfer.status !== 'PENDING' || transfer.acceptedAt) return res.status(409).json({ error: 'This Moola Plus transfer is no longer awaiting your review.' });
+    const transfer = await prisma.moolaAgentTransfer.findUnique({
+      where: { id: req.params.id },
+      include: { recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } } },
+    });
+    if (!transfer || transfer.status !== 'PENDING' || transfer.acceptedAt) return res.status(409).json({ error: 'This Moola Plus transfer is no longer awaiting your review.' });
+    const isDirectRecipient = transfer.recipientTcId === req.user.id && !isTransferRecipientExcluded(req.user);
+    const isLegacyTrainingRoute = !isDirectRecipient
+      && !isTransferRecipientExcluded(req.user)
+      && isTransferRecipientExcluded(transfer.recipientTc)
+      && (req.user.assignedTerritories || []).includes(transfer.toTerritoryId);
+    if (!isDirectRecipient && !isLegacyTrainingRoute) return res.status(403).json({ error: 'This transfer was sent to another coordinator.' });
     if (decision === 'ACCEPT' && !(req.user.assignedTerritories || []).includes(transfer.toTerritoryId)) return res.status(403).json({ error: 'You are no longer assigned to the destination district.' });
     const result = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, transfer.externalAgentId, 'AGENT_MOVE');
       const current = await tx.moolaAgentTransfer.findUnique({ where: { id: transfer.id } });
       if (!current || current.status !== 'PENDING' || current.acceptedAt) throw conflict('This Moola Plus transfer has already been reviewed.');
+      if (current.recipientTcId !== transfer.recipientTcId) throw conflict('This Moola Plus transfer has already been assigned to another coordinator. Refresh notifications.');
       const now = new Date();
       if (decision === 'REJECT') {
-        const changed = await tx.moolaAgentTransfer.updateMany({ where: { id: current.id, status: 'PENDING', acceptedAt: null }, data: { status: 'ON_HOLD', reviewedAt: now, reviewNote } });
+        const changed = await tx.moolaAgentTransfer.updateMany({ where: { id: current.id, recipientTcId: current.recipientTcId, status: 'PENDING', acceptedAt: null }, data: { status: 'ON_HOLD', recipientTcId: req.user.id, reviewedAt: now, reviewNote } });
         if (!changed.count) throw conflict('This Moola Plus transfer has already been reviewed.');
         if (current.fromTerritoryId) await tx.moolaAgentLocation.upsert({ where: { externalAgentId: current.externalAgentId }, create: { externalAgentId: current.externalAgentId, agentName: current.agentName, loginName: current.loginName, territoryId: current.fromTerritoryId, updatedById: req.user.id, isOnHold: true }, update: { isOnHold: true, updatedById: req.user.id } });
         return tx.moolaAgentTransfer.findUnique({ where: { id: current.id } });
       }
       const [pendingRelocation, moved] = await Promise.all([
         tx.moolaRelocationRequest.findFirst({ where: { externalAgentId: current.externalAgentId, status: 'PENDING' }, select: { id: true } }),
-        tx.moolaAgentTransfer.updateMany({ where: { id: current.id, status: 'PENDING', acceptedAt: null }, data: { acceptedAt: now, reviewedAt: now, reviewNote } }),
+        tx.moolaAgentTransfer.updateMany({ where: { id: current.id, recipientTcId: current.recipientTcId, status: 'PENDING', acceptedAt: null }, data: { recipientTcId: req.user.id, acceptedAt: now, reviewedAt: now, reviewNote } }),
       ]);
       if (pendingRelocation) throw conflict('This agent has a relocation request awaiting administrator review. Resolve it before accepting the transfer.');
       if (!moved.count) throw conflict('This Moola Plus transfer has already been reviewed.');
@@ -594,7 +622,7 @@ router.get('/moola-plus/transfer-holds', authenticateToken, requireRole('ADMIN')
 });
 
 router.get('/moola-plus/transfer-hold-targets', authenticateToken, requireRole('ADMIN'), async (_req, res) => {
-  try { res.json(await moolaTransferTargets()); }
+  try { res.json(await moolaTransferTargets([], { excludeTrainingRecipient: false })); }
   catch (error) { res.status(500).json({ error: 'Could not load active coordinator districts.' }); }
 });
 

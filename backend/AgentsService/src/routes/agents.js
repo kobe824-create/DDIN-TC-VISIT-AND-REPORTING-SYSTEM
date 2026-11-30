@@ -7,6 +7,7 @@ const requireAgentRegistrationEnabled = require('../middleware/registration');
 const { logAction } = require('../utils/auditLog');
 const { decryptPii, encryptPii } = require('../../../shared/pii');
 const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
+const { isTransferRecipientExcluded } = require('../../../shared/transfer-routing');
 const { coverageState, kigaliDateKey, latestQualifiedVisits } = require('../../../shared/visit-coverage');
 
 const queryIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(String).filter(Boolean);
@@ -1580,25 +1581,38 @@ router.post('/', authenticateToken, requireTerritoryAccess, requireRole('ADMIN',
 
 router.get('/notifications', authenticateToken, requireRole('TC'), async (req, res) => {
   try {
-    // Scope notifications directly to their recipient. Do not require a current
-    // territory assignment here: transfers may be the reason an assignment is pending.
-    const [transfers, moolaTransfers, notices] = await Promise.all([
+    // Include pending requests previously routed to the training account when
+    // an active TC is assigned to the destination district.
+    const assignments = await prisma.tcTerritoryAssignment.findMany({
+      where: { tcId: req.user.id, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } },
+      select: { territoryId: true },
+    });
+    const assignedDistrictIds = [...new Set(assignments.map(({ territoryId }) => territoryId))];
+    const [candidateTransfers, candidateMoolaTransfers, notices] = await Promise.all([
       prisma.agentTransfer.findMany({
-        where: { recipientTcId: req.user.id },
+        where: { OR: [
+          { recipientTcId: req.user.id },
+          ...(assignedDistrictIds.length ? [{ status: 'PENDING', acceptedAt: null, toTerritoryId: { in: assignedDistrictIds } }] : []),
+        ] },
         include: {
           agent: { select: { id: true, agentId: true, name: true, phoneNumber: true, businessName: true } },
           fromTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
           toTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
           requestedByTc: { select: { id: true, firstName: true, lastName: true, username: true } },
+          recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
         },
         orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }],
       }),
       prisma.moolaAgentTransfer.findMany({
-        where: { recipientTcId: req.user.id },
+        where: { OR: [
+          { recipientTcId: req.user.id },
+          ...(assignedDistrictIds.length ? [{ status: 'PENDING', acceptedAt: null, toTerritoryId: { in: assignedDistrictIds } }] : []),
+        ] },
         include: {
           fromTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
           toTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
           requestedByTc: { select: { id: true, firstName: true, lastName: true, username: true } },
+          recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
         },
         orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }],
       }),
@@ -1607,9 +1621,14 @@ router.get('/notifications', authenticateToken, requireRole('TC'), async (req, r
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
     ]);
+    const isTrainingCoordinator = isTransferRecipientExcluded(req.user);
+    const transfers = candidateTransfers.filter((item) => (!isTrainingCoordinator && item.recipientTcId === req.user.id)
+      || (!isTrainingCoordinator && item.status === 'PENDING' && !item.acceptedAt && isTransferRecipientExcluded(item.recipientTc)));
+    const moolaTransfers = candidateMoolaTransfers.filter((item) => (!isTrainingCoordinator && item.recipientTcId === req.user.id)
+      || (!isTrainingCoordinator && item.status === 'PENDING' && !item.acceptedAt && isTransferRecipientExcluded(item.recipientTc)));
     const notifications = [
-      ...transfers.map((item) => ({ ...item, network: 'IREMBO', kind: 'TRANSFER' })),
-      ...moolaTransfers.map((item) => ({ ...item, network: 'MOOLA_PLUS', kind: 'MOOLA_TRANSFER', agent: { id: item.externalAgentId, name: item.agentName, agentId: item.loginName, phoneNumber: item.phoneNumber } })),
+      ...transfers.map((item) => ({ ...item, legacyTrainingRoute: item.recipientTcId !== req.user.id, network: 'IREMBO', kind: 'TRANSFER' })),
+      ...moolaTransfers.map((item) => ({ ...item, legacyTrainingRoute: item.recipientTcId !== req.user.id, network: 'MOOLA_PLUS', kind: 'MOOLA_TRANSFER', agent: { id: item.externalAgentId, name: item.agentName, agentId: item.loginName, phoneNumber: item.phoneNumber } })),
       ...notices.map((item) => ({ ...item, network: `MOVEMENT_${item.network}`, kind: 'MOVEMENT_NOTICE' })),
     ].sort((a, b) => new Date(b.requestedAt || b.createdAt) - new Date(a.requestedAt || a.createdAt));
     res.json({ notifications });
@@ -1646,13 +1665,15 @@ router.get('/:id/transfer-targets', authenticateToken, requireTerritoryAccess, r
   if (!(req.user.assignedTerritories || []).includes(agent.territoryId)) return res.status(403).json({ error: 'This agent is outside your assigned district.' });
   const assignments = await prisma.tcTerritoryAssignment.findMany({
     where: { isActive: true, territoryId: { notIn: req.user.assignedTerritories || [] }, territory: { is: { type: 'DISTRICT', isActive: true } }, tc: { is: { role: 'TC', isActive: true } } },
-    include: { territory: { select: { id: true, name: true, parent: { select: { name: true } } } }, tc: { select: { id: true, firstName: true, lastName: true } } },
+    include: { territory: { select: { id: true, name: true, parent: { select: { name: true } } } }, tc: { select: { id: true, firstName: true, lastName: true, username: true } } },
   });
   const targets = new Map();
   for (const assignment of assignments) {
+    if (isTransferRecipientExcluded(assignment.tc)) continue;
     if (assignment.territoryId === agent.territoryId) continue;
     const target = targets.get(assignment.territoryId) || { id: assignment.territoryId, name: assignment.territory.name, province: assignment.territory.parent?.name || '', coordinators: [] };
-    if (!target.coordinators.some((coordinator) => coordinator.id === assignment.tc.id)) target.coordinators.push(assignment.tc);
+    const coordinator = { id: assignment.tc.id, firstName: assignment.tc.firstName, lastName: assignment.tc.lastName };
+    if (!target.coordinators.some((existing) => existing.id === coordinator.id)) target.coordinators.push(coordinator);
     targets.set(assignment.territoryId, target);
   }
   res.json([...targets.values()].sort((a, b) => a.name.localeCompare(b.name)));
@@ -1788,8 +1809,12 @@ router.post('/:id/transfer', authenticateToken, requireTerritoryAccess, requireR
     if (!destination || destination.type !== 'DISTRICT' || !destination.isActive || toTerritoryId === agent.territoryId || (req.user.assignedTerritories || []).includes(toTerritoryId)) {
       return res.status(400).json({ error: 'Choose a different active district outside your assigned territories.' });
     }
-    const receiverAssignment = await prisma.tcTerritoryAssignment.findFirst({ where: { tcId: recipientTcId, territoryId: toTerritoryId, isActive: true, tc: { is: { role: 'TC', isActive: true } } } });
+    const receiverAssignment = await prisma.tcTerritoryAssignment.findFirst({
+      where: { tcId: recipientTcId, territoryId: toTerritoryId, isActive: true, tc: { is: { role: 'TC', isActive: true } } },
+      select: { tc: { select: { firstName: true, lastName: true, username: true } } },
+    });
     if (!receiverAssignment) return res.status(400).json({ error: 'Choose an active coordinator assigned to the destination district.' });
+    if (isTransferRecipientExcluded(receiverAssignment.tc)) return res.status(400).json({ error: 'Choose an eligible coordinator from the destination list.' });
     const transfer = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, agent.id, 'AGENT_MOVE');
       const existingTransfer = await tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: 'PENDING' } });
@@ -1837,17 +1862,23 @@ router.post('/:id/transfer', authenticateToken, requireTerritoryAccess, requireR
 
 router.get('/transfer-inbox', authenticateToken, requireTerritoryAccess, requireRole('TC'), async (req, res) => {
   try {
+    const assignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId: req.user.id, isActive: true }, select: { territoryId: true } });
+    const assignedDistrictIds = [...new Set(assignments.map(({ territoryId }) => territoryId))];
     const transfers = await prisma.agentTransfer.findMany({
-      where: { recipientTcId: req.user.id, status: 'PENDING', acceptedAt: null },
+      where: { status: 'PENDING', acceptedAt: null, OR: [
+        { recipientTcId: req.user.id },
+        ...(assignedDistrictIds.length ? [{ toTerritoryId: { in: assignedDistrictIds } }] : []),
+      ] },
       include: {
         agent: { select: { id: true, agentId: true, name: true, phoneNumber: true, businessName: true, address: true } },
         fromTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
         toTerritory: { select: { id: true, name: true, parent: { select: { name: true } } } },
         requestedByTc: { select: { id: true, firstName: true, lastName: true, phoneNumber: true } },
+        recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
       },
       orderBy: { requestedAt: 'asc' },
     });
-    res.json(transfers);
+    res.json(isTransferRecipientExcluded(req.user) ? [] : transfers.filter((transfer) => transfer.recipientTcId === req.user.id || isTransferRecipientExcluded(transfer.recipientTc)));
   } catch (error) {
     console.error('Transfer inbox error:', error.code || error.name);
     res.status(500).json({ error: 'Could not load incoming transfer requests.' });
@@ -1862,18 +1893,26 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
     if (decision === 'REJECT' && !reviewNote) return res.status(400).json({ error: 'Enter a reason for rejecting this transfer.' });
     const transfer = await prisma.agentTransfer.findUnique({
       where: { id: req.params.id },
-      include: { agent: { select: { id: true, agentId: true, name: true } } },
+      include: {
+        agent: { select: { id: true, agentId: true, name: true } },
+        recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
+      },
     });
     if (!transfer) return res.status(404).json({ error: 'Transfer request not found.' });
-    if (transfer.recipientTcId !== req.user.id) return res.status(403).json({ error: 'This transfer was sent to another coordinator.' });
+    const isDirectRecipient = transfer.recipientTcId === req.user.id && !isTransferRecipientExcluded(req.user);
+    const isLegacyTrainingRoute = !isDirectRecipient
+      && !isTransferRecipientExcluded(req.user)
+      && isTransferRecipientExcluded(transfer.recipientTc)
+      && (req.user.assignedTerritories || []).includes(transfer.toTerritoryId);
+    if (!isDirectRecipient && !isLegacyTrainingRoute) return res.status(403).json({ error: 'This transfer was sent to another coordinator.' });
     if (transfer.status !== 'PENDING' || transfer.acceptedAt) return res.status(409).json({ error: 'This transfer has already been reviewed.' });
 
     if (decision === 'REJECT') {
       const rejected = await prisma.$transaction(async (tx) => {
         await advisoryTransactionLock(tx, transfer.agentId, 'AGENT_MOVE');
         const changed = await tx.agentTransfer.updateMany({
-          where: { id: transfer.id, recipientTcId: req.user.id, status: 'PENDING', acceptedAt: null },
-          data: { status: 'ON_HOLD', reviewedAt: new Date(), reviewNote },
+          where: { id: transfer.id, recipientTcId: transfer.recipientTcId, status: 'PENDING', acceptedAt: null },
+          data: { status: 'ON_HOLD', recipientTcId: req.user.id, reviewedAt: new Date(), reviewNote },
         });
         if (!changed.count) return false;
         await tx.agent.update({ where: { id: transfer.agentId }, data: { isOnHold: true } });
@@ -1894,8 +1933,8 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
         throw conflict;
       }
       const claimed = await tx.agentTransfer.updateMany({
-        where: { id: transfer.id, recipientTcId: req.user.id, status: 'PENDING', acceptedAt: null },
-        data: { acceptedAt: new Date(), reviewedAt: new Date(), reviewNote },
+        where: { id: transfer.id, recipientTcId: transfer.recipientTcId, status: 'PENDING', acceptedAt: null },
+        data: { recipientTcId: req.user.id, acceptedAt: new Date(), reviewedAt: new Date(), reviewNote },
       });
       if (!claimed.count) {
         const conflict = new Error('This transfer has already been reviewed.');

@@ -307,7 +307,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
             const territory = item.toTerritory?.name || item.toTerritoryName || item.fromTerritory?.name || item.fromTerritoryName || '—';
             const networkLabel = item.network?.startsWith('MOVEMENT_MOOLA_PLUS') || item.network === 'MOOLA_PLUS' ? 'Moola Plus' : 'Irembo';
             return <tr key={requestKey(item)} className={`admin-inbox-row${isUnread ? ' is-unread' : ' is-read'}`} onClick={() => openRequest(item)} tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openRequest(item); } }}>
-              <td><strong>{requestTitle(item)}</strong>{item.requestedByTc && <small>From {fullName(item.requestedByTc)}</small>}{item.fromTerritory?.name && item.toTerritory?.name && <small>{item.fromTerritory.name} → {item.toTerritory.name}</small>}</td>
+              <td><strong>{requestTitle(item)}</strong>{item.legacyTrainingRoute && <small>Previously sent to the training account · now available to your assigned district team</small>}{item.requestedByTc && <small>From {fullName(item.requestedByTc)}</small>}{item.fromTerritory?.name && item.toTerritory?.name && <small>{item.fromTerritory.name} → {item.toTerritory.name}</small>}</td>
               <td>{requestType(item)}<small>{networkLabel}</small></td>
               <td>{territory}</td>
               <td>{date ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date)) : '—'}</td>

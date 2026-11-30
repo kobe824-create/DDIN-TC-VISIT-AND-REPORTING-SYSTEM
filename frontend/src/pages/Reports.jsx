@@ -186,6 +186,13 @@ function IremboReports() {
               <div><span className="report-metric-icon green"><ShieldCheck size={16} /></span><span><small>Combined movements</small><strong>{(movementStats.totalMovements || 0).toLocaleString()}</strong><em>{(movementStats.totalRelocations || 0).toLocaleString()} relocations and transfers</em></span></div>
             </section>
             <div className="movement-rate-strip"><span>{movementStats.transferAcceptanceRate || 0}% of transfers accepted</span><span>{movementStats.relocationsRejected || 0} relocation requests declined</span><span>{movementStats.relocationApprovalRate || 0}% of reviewed TC relocations approved</span></div>
+            <section className="movement-progress-panel" aria-label="TC movement progress">
+              <div className="movement-progress-heading"><div><h3>TC movement progress</h3><p>Unique completed transfers and relocations compared with each TC’s current assigned roster.</p></div><span>Live · all time</span></div>
+              <div className="table-scroll"><table className="data-table report-table movement-progress-table"><thead><tr><th>TC</th><th>Assigned districts</th><th>Moved / total agents</th><th>Remaining not moved</th></tr></thead><tbody>
+                {(movementReport?.progress || []).map((row) => <tr key={row.tcId}><td><strong>{row.name}</strong></td><td>{row.assignedDistricts}</td><td><strong>{Number(row.movedAgents || 0).toLocaleString()} / {Number(row.totalAgents || 0).toLocaleString()}</strong></td><td>{Number(row.remainingAgents || 0).toLocaleString()}</td></tr>)}
+                {!(movementReport?.progress || []).length && <tr><td className="report-empty" colSpan="4">No active TC territory assignments match these filters.</td></tr>}
+              </tbody></table></div>
+            </section>
             <div className="movement-list-toolbar">
               <div className="movement-kind-filters" role="tablist" aria-label="Filter movement report">
                 {[['ALL', 'All movements'], ['TRANSFER', 'Transfers'], ['RELOCATION', 'Relocations']].map(([value, label]) => <button type="button" key={value} role="tab" aria-selected={movementKind === value} className={movementKind === value ? 'active' : ''} onClick={() => { setMovementKind(value); setMovementPage(1); }}>{label}</button>)}
