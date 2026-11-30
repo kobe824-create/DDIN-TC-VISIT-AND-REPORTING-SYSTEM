@@ -133,9 +133,9 @@ function combinePlanningRoster(rows) {
   });
 }
 
-async function combinedPlanningRoster(user, districts) {
+async function combinedPlanningRoster(user, districts, { allowLocalIremboFallback = false } = {}) {
   const [iremboRows, moolaRows, territoryRows] = await Promise.all([
-    reportsRouter.getIremboPlanningAgents(user, { includeInactive: true }),
+    reportsRouter.getIremboPlanningAgents(user, { includeInactive: true, allowLocalFallback: allowLocalIremboFallback }),
     reportsRouter.getMoolaPlanningAgents(user, { includeInactive: true }),
     prisma.territory.findMany({ where: { isActive: true }, select: { id: true, name: true, type: true, parentId: true } }),
   ]);
@@ -946,7 +946,7 @@ router.get('/follow-ups', authenticateToken, requireRole('ADMIN', 'MANAGER'), as
       }),
       accessibleDistricts({ role: 'ADMIN' }),
     ]);
-    const agents = await combinedPlanningRoster({ role: 'ADMIN' }, districts);
+    const agents = await combinedPlanningRoster({ role: 'ADMIN' }, districts, { allowLocalIremboFallback: true });
     const tcById = new Map(tcs.map((tc) => [tc.id, tc]));
     const districtIdsByTc = new Map();
     for (const assignment of assignments) {

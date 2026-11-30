@@ -758,8 +758,9 @@ function createMovementTrackerRow(agent, events, tcId, network) {
   const successful = chronological.filter((event) => event.successful);
   const mine = successful.filter((event) => event.requestedByTcId === tcId);
   const pending = chronological.filter((event) => event.requestedByTcId === tcId && event.pending);
-  const latest = mine[0] || successful[0] || pending[0] || null;
-  const status = successful.length ? 'MOVED' : pending.length ? 'PENDING' : 'NOT_MOVED';
+  const latest = chronological.find((event) => event.requestedByTcId === tcId) || successful[0] || pending[0] || null;
+  const latestMovement = chronological.find((event) => event.successful || event.pending) || null;
+  const status = latestMovement?.pending ? 'PENDING' : latestMovement?.successful ? 'MOVED' : 'NOT_MOVED';
   const district = agent.district || agent.territory || '';
   const displayName = agent.name || agent.agentName || agent.agentId || agent.id || 'Agent';
   return {
@@ -769,6 +770,7 @@ function createMovementTrackerRow(agent, events, tcId, network) {
     phone: agent.phoneNumber || agent.phone || '',
     district,
     location: [agent.sector, agent.cell, agent.village].filter(Boolean).join(' · '),
+    inAssignedRoster: agent.inAssignedRoster !== false,
     status,
     movedByMe: mine.length > 0,
     movementType: latest?.kind || null,
@@ -783,25 +785,30 @@ function createMovementTrackerRow(agent, events, tcId, network) {
 }
 
 function movementTrackerResponse(rows, req, activitySummary = {}) {
+  const rosterRows = rows.filter((row) => row.inAssignedRoster);
   const movedByMe = rows.filter((row) => row.movedByMe);
   const distinctByType = (type) => new Set(movedByMe.filter((row) => row.movementType === type).map((row) => row.id)).size;
   const summary = {
-    totalAgents: rows.length,
-    moved: rows.filter((row) => row.status === 'MOVED').length,
+    totalAgents: rosterRows.length,
+    moved: rosterRows.filter((row) => row.status === 'MOVED').length,
     movedByMe: new Set(movedByMe.map((row) => row.id)).size,
     transfersByMe: activitySummary.transfersByMe ?? distinctByType('TRANSFER'),
     relocationsByMe: activitySummary.relocationsByMe ?? distinctByType('RELOCATION'),
     approvedRelocationsByMe: activitySummary.approvedRelocationsByMe ?? distinctByType('RELOCATION'),
     venueAssignmentsByMe: activitySummary.venueAssignmentsByMe ?? 0,
     pending: rows.filter((row) => row.status === 'PENDING').length,
-    notMoved: rows.filter((row) => row.status === 'NOT_MOVED').length,
+    notMoved: rosterRows.filter((row) => row.status === 'NOT_MOVED').length,
   };
   const search = String(req.query.search || '').trim().toLocaleLowerCase();
   const district = String(req.query.district || '').trim();
   const status = String(req.query.status || 'ALL').trim().toUpperCase();
   const kind = String(req.query.kind || 'ALL').trim().toUpperCase();
   const filtered = rows.filter((row) => {
-    if (status === 'MOVED_BY_ME' ? !row.movedByMe : status !== 'ALL' && row.status !== status) return false;
+    if (status === 'MOVED_BY_ME' && !row.movedByMe) return false;
+    if (status === 'ALL' && !row.inAssignedRoster) return false;
+    if (status === 'PENDING' && row.status !== 'PENDING') return false;
+    if (status === 'NOT_MOVED' && (!row.inAssignedRoster || row.status !== 'NOT_MOVED')) return false;
+    if (status === 'MOVED' && (!row.inAssignedRoster || row.status !== 'MOVED')) return false;
     if (kind !== 'ALL' && row.movementType !== kind) return false;
     if (district && normalizeDistrictName(row.district) !== normalizeDistrictName(district)) return false;
     if (search && ![row.name, row.code, row.phone, row.district, row.location].some((value) => String(value || '').toLocaleLowerCase().includes(search))) return false;
@@ -843,15 +850,6 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
       ]);
       const venueAssignmentAudits = venueAudits.filter((entry) => isVenueAssignmentAudit(entry.details));
       const roster = scopedMoolaAgents((await enrichIremboTerritories(feed.agents)).filter((agent) => !agent.isOnHold), districts);
-      const assignedTerritoryIds = [...new Set(activeAssignments.map(({ territoryId }) => territoryId))];
-      const localRoster = assignedTerritoryIds.length ? await prisma.agent.findMany({
-        where: { territoryId: { in: assignedTerritoryIds }, status: 'ACTIVE', isOnHold: false },
-        select: {
-          id: true, agentId: true, name: true, phoneNumber: true,
-          territory: { select: { name: true } }, sector: { select: { name: true } },
-          cell: { select: { name: true } }, village: { select: { name: true } },
-        },
-      }) : [];
       const transferRows = await prisma.agentTransfer.findMany({
         where: { requestedByTcId: req.user.id, status: { in: ['PENDING', 'ON_HOLD', 'COMPLETED'] } },
         select: { agentId: true, requestedByTcId: true, requestedAt: true, completedAt: true, reviewedAt: true, status: true, fromTerritory: { select: { name: true } }, toTerritory: { select: { name: true } }, requestedByTc: { select: { firstName: true, lastName: true } }, agent: { select: { id: true, agentId: true, name: true, phoneNumber: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } } } },
@@ -868,21 +866,7 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         venueAssignmentsByMe: venueAssignmentAgentIds.size,
         relocationsByMe: new Set([...approvedRelocationAgentIds, ...venueAssignmentAgentIds]).size,
       };
-      const candidates = new Map(roster.map((agent) => [agentCodeKey(agent.agentId || agent.id), { ...agent, trackerKey: agentCodeKey(agent.agentId || agent.id) }]));
-      for (const agent of localRoster) {
-        const key = agentCodeKey(agent.agentId);
-        if (!key) continue;
-        const existing = candidates.get(key);
-        if (existing) {
-          candidates.set(key, { ...existing, localAgentId: agent.id });
-          continue;
-        }
-        candidates.set(key, {
-          id: agent.agentId, agentId: agent.agentId, name: agent.name, phoneNumber: agent.phoneNumber || '',
-          district: agent.territory?.name || '', sector: agent.sector?.name || '', cell: agent.cell?.name || '', village: agent.village?.name || '',
-          localAgentId: agent.id, trackerKey: key, trackerFallback: true,
-        });
-      }
+      const candidates = new Map(roster.map((agent) => [agentCodeKey(agent.agentId || agent.id), { ...agent, trackerKey: agentCodeKey(agent.agentId || agent.id), inAssignedRoster: true }]));
       const auditLocalIds = [...new Set(venueAssignmentAudits.map((entry) => entry.resourceId).filter(Boolean))];
       const auditedAgents = auditLocalIds.length ? await prisma.agent.findMany({
         where: { id: { in: auditLocalIds } },
@@ -893,18 +877,17 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         },
       }) : [];
       for (const agent of auditedAgents) {
-        if (!agent.agentId) continue;
-        const candidateKey = agentCodeKey(agent.agentId);
-        if (candidates.has(candidateKey)) {
-          const existing = candidates.get(candidateKey);
-          candidates.set(candidateKey, { ...existing, localAgentId: agent.id, trackerFallback: true });
+        const key = agentCodeKey(agent.agentId);
+        if (!key) continue;
+        const existing = candidates.get(key);
+        if (existing) {
+          candidates.set(key, { ...existing, localAgentId: agent.id });
           continue;
         }
-        candidates.set(candidateKey, {
-          id: agent.agentId, agentId: agent.agentId, name: agent.name, phoneNumber: agent.phoneNumber,
-          district: agent.territory?.name || '', sector: agent.sector?.name || '',
-          cell: agent.cell?.name || '', village: agent.village?.name || '',
-          localAgentId: agent.id, trackerKey: candidateKey, trackerFallback: true,
+        candidates.set(key, {
+          id: agent.agentId, agentId: agent.agentId, name: agent.name, phoneNumber: agent.phoneNumber || '',
+          district: agent.territory?.name || '', sector: agent.sector?.name || '', cell: agent.cell?.name || '', village: agent.village?.name || '',
+          localAgentId: agent.id, trackerKey: key, trackerFallback: true, inAssignedRoster: false,
         });
       }
       for (const event of [...transferRows, ...relocationRows]) {
@@ -915,7 +898,7 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         if (assignedSource) candidates.set(candidateKey, {
           id: agent.agentId, agentId: agent.agentId, name: agent.name, phoneNumber: agent.phoneNumber,
           district: agent.territory?.name || event.toTerritory?.name || '', sector: agent.sector?.name || '', cell: agent.cell?.name || '', village: agent.village?.name || '',
-          localAgentId: agent.id, trackerKey: candidateKey, trackerFallback: true,
+          localAgentId: agent.id, trackerKey: candidateKey, trackerFallback: true, inAssignedRoster: false,
         });
       }
       const localIds = [...new Set([...candidates.values()].map((agent) => agent.localAgentId).filter(Boolean))];
@@ -974,20 +957,20 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         venueAssignmentsByMe: venueAssignmentAgentIds.size,
         relocationsByMe: new Set([...approvedRelocationAgentIds, ...venueAssignmentAgentIds]).size,
       };
-      const candidates = new Map(roster.map((agent) => [String(agent.id || '').trim(), { ...agent, trackerKey: String(agent.id || '').trim() }]));
+      const candidates = new Map(roster.map((agent) => [String(agent.id || '').trim(), { ...agent, trackerKey: String(agent.id || '').trim(), inAssignedRoster: true }]));
       const missingAuditIds = venueAssignmentAudits.map((entry) => String(entry.resourceId || '')).filter((id) => id && !candidates.has(id));
       const auditedLocations = missingAuditIds.length ? await prisma.moolaAgentLocation.findMany({
         where: { externalAgentId: { in: [...new Set(missingAuditIds)] } },
-        select: { externalAgentId: true, agentName: true, loginName: true, venue: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } },
+        select: { externalAgentId: true, agentName: true, loginName: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } },
       }) : [];
       for (const location of auditedLocations) {
         const id = String(location.externalAgentId || '').trim();
         if (candidates.has(id)) continue;
         candidates.set(id, {
           id, agentId: id, name: location.agentName, loginName: location.loginName,
-          phone: '', district: location.territory?.name || '',
-          sector: location.sector?.name || '', cell: location.cell?.name || '', village: location.village?.name || '',
-          trackerKey: id,
+          phone: '', district: location.territory?.name || '', sector: location.sector?.name || '',
+          cell: location.cell?.name || '', village: location.village?.name || '',
+          trackerKey: id, inAssignedRoster: false,
         });
       }
       for (const event of [...transferRows, ...relocationRows]) {
@@ -996,7 +979,7 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         const assignedSource = activeAssignments.some(({ territory }) => normalizeDistrictName(territory.name) === normalizeDistrictName(event.fromTerritory?.name));
         if (assignedSource) candidates.set(candidateKey, {
           id: candidateKey, name: event.agentName, loginName: event.loginName, phone: event.phoneNumber || '',
-          district: event.toTerritory?.name || event.fromTerritory?.name || '', sector: '', cell: '', village: '', trackerKey: candidateKey,
+          district: event.toTerritory?.name || event.fromTerritory?.name || '', sector: '', cell: '', village: '', trackerKey: candidateKey, inAssignedRoster: false,
         });
       }
       const externalIds = [...candidates.keys()];
@@ -1157,14 +1140,16 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
       const moolaRegistry = await fetchDdinAgentData();
       const moolaRoster = await withMoolaFieldLocations(moolaRegistry.agents, null, true);
       for (const agent of moolaRoster) addMoolaRosterAgent(agent.district, agent.id);
-    } catch { /* Continue with the local Moola location records if the registry is unavailable. */ }
-    const progressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
-    if (progressTerritoryIds.length) {
-      const localRoster = await prisma.moolaAgentLocation.findMany({
-        where: { territoryId: { in: progressTerritoryIds }, isOnHold: false },
-        select: { externalAgentId: true, territory: { select: { name: true } } },
-      });
-      for (const agent of localRoster) addMoolaRosterAgent(agent.territory?.name, agent.externalAgentId);
+    } catch {
+      // The assigned local roster is the fallback when the external registry is unavailable.
+      const progressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
+      if (progressTerritoryIds.length) {
+        const localRoster = await prisma.moolaAgentLocation.findMany({
+          where: { territoryId: { in: progressTerritoryIds }, isOnHold: false },
+          select: { externalAgentId: true, territory: { select: { name: true } } },
+        });
+        for (const agent of localRoster) addMoolaRosterAgent(agent.territory?.name, agent.externalAgentId);
+      }
     }
     const [allTcTransfers, allTcRelocations, allTcVenueAudits] = progressTcIds.length ? await Promise.all([
       prisma.moolaAgentTransfer.findMany({
@@ -1189,17 +1174,14 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
       const moved = new Set();
       for (const transfer of allTcTransfers) {
         if (transfer.requestedByTcId !== tc.id || !territoryIds.has(transfer.fromTerritoryId)) continue;
-        denominator.add(transfer.externalAgentId);
-        if (transfer.status === 'COMPLETED') moved.add(transfer.externalAgentId);
+        if (transfer.status === 'COMPLETED' && transfer.externalAgentId) moved.add(transfer.externalAgentId);
       }
       for (const relocation of allTcRelocations) {
         if (relocation.requestedByTcId !== tc.id || !territoryIds.has(relocation.fromTerritoryId)) continue;
-        denominator.add(relocation.externalAgentId);
-        if (relocation.status === 'APPROVED') moved.add(relocation.externalAgentId);
+        if (relocation.status === 'APPROVED' && relocation.externalAgentId) moved.add(relocation.externalAgentId);
       }
       for (const audit of allTcVenueAudits) {
         if (audit.userId !== tc.id || !isVenueAssignmentAudit(audit.details) || !audit.resourceId) continue;
-        denominator.add(audit.resourceId);
         moved.add(audit.resourceId);
       }
       const totalAgents = denominator.size;
@@ -1782,18 +1764,22 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       ids.add(agentKey);
       currentRosterByTerritory.set(districtKey, ids);
     };
+    let externalRosterLoaded = false;
     try {
       const feed = await fetchIremboActivityData();
       const agents = await enrichIremboTerritories(feed.agents);
       for (const agent of agents) if (!agent.isOnHold) addRosterAgent(agent.district, agent.agentId || agent.id);
-    } catch { /* Use the local PostgreSQL agent roster if the upstream feed is unavailable. */ }
-    const allProgressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
-    if (allProgressTerritoryIds.length) {
-      const localProgressRoster = await prisma.agent.findMany({
-        where: { territoryId: { in: allProgressTerritoryIds }, status: 'ACTIVE', isOnHold: false },
-        select: { agentId: true, territory: { select: { name: true } } },
-      });
-      for (const agent of localProgressRoster) addRosterAgent(agent.territory?.name, agent.agentId);
+      externalRosterLoaded = true;
+    } catch { /* Use the local roster only when the external feed is unavailable. */ }
+    if (!externalRosterLoaded) {
+      const allProgressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
+      if (allProgressTerritoryIds.length) {
+        const localProgressRoster = await prisma.agent.findMany({
+          where: { territoryId: { in: allProgressTerritoryIds }, status: 'ACTIVE', isOnHold: false },
+          select: { agentId: true, territory: { select: { name: true } } },
+        });
+        for (const agent of localProgressRoster) addRosterAgent(agent.territory?.name, agent.agentId);
+      }
     }
     const [allTcTransfers, allTcRelocations, allTcVenueAudits] = progressTcIds.length ? await Promise.all([
       prisma.agentTransfer.findMany({
@@ -1821,23 +1807,17 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       for (const transfer of allTcTransfers) {
         if (transfer.requestedByTcId !== assignment.id || !assignment.territoryIds.has(transfer.fromTerritoryId)) continue;
         const agentCode = agentCodeKey(transfer.agent?.agentId);
-        if (!agentCode) continue;
-        denominator.add(agentCode);
-        if (transfer.status === 'COMPLETED') moved.add(agentCode);
+        if (agentCode && transfer.status === 'COMPLETED') moved.add(agentCode);
       }
       for (const relocation of allTcRelocations) {
         if (relocation.requestedByTcId !== assignment.id || !assignment.territoryIds.has(relocation.fromTerritoryId)) continue;
         const agentCode = agentCodeKey(relocation.agent?.agentId);
-        if (!agentCode) continue;
-        denominator.add(agentCode);
-        if (relocation.status === 'APPROVED') moved.add(agentCode);
+        if (agentCode && relocation.status === 'APPROVED') moved.add(agentCode);
       }
       for (const audit of allTcVenueAudits) {
         if (audit.userId !== assignment.id || !isVenueAssignmentAudit(audit.details)) continue;
         const agentCode = agentCodeKey(venueAgentCodeById.get(audit.resourceId));
-        if (!agentCode) continue;
-        denominator.add(agentCode);
-        moved.add(agentCode);
+        if (agentCode) moved.add(agentCode);
       }
       const totalAgents = denominator.size;
       return {
@@ -2185,12 +2165,17 @@ async function getLocalIremboPlanningAgents(user) {
     }));
 }
 
-router.getIremboPlanningAgents = async (user, { includeInactive = false } = {}) => {
-  // A missing external activity feed must not break local visit and follow-up reports.
-  // In that case, use active Irembo agents already registered in this system; their
-  // transaction activity remains unknown rather than being guessed from local data.
-  if (!IREMBO_ACTIVITY_FEED_URL) return getLocalIremboPlanningAgents(user);
-  const [feed, districts] = await Promise.all([fetchIremboActivityData(), allowedNetworkDistricts(user)]);
+router.getIremboPlanningAgents = async (user, { includeInactive = false, allowLocalFallback = false } = {}) => {
+  let feed;
+  try {
+    feed = await fetchIremboActivityData();
+  } catch (error) {
+    if (!allowLocalFallback) throw error;
+    // Only the admin follow-up inbox opts into this fallback. Other reports keep
+    // using the same external roster as before so their territory totals do not shift.
+    return getLocalIremboPlanningAgents(user);
+  }
+  const districts = await allowedNetworkDistricts(user);
   const enriched = await enrichIremboTerritories(feed.agents);
   return scopedMoolaAgents(enriched, districts).filter((agent) => (includeInactive || agent.activityStatus === 'Active') && !agent.isOnHold);
 };
