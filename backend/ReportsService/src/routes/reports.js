@@ -2131,11 +2131,70 @@ router.getMoolaPlanningAgents = async (user, { includeInactive = false } = {}) =
     && !agent.fieldLocation?.isOnHold && agent.pendingTransfer?.status !== 'ON_HOLD');
 };
 
+async function getLocalIremboPlanningAgents(user) {
+  let assignmentScope = {};
+  if (user.role === 'TC') {
+    const assignments = await prisma.tcTerritoryAssignment.findMany({
+      where: { tcId: user.id, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } },
+      select: { territoryId: true },
+    });
+    assignmentScope = { territoryId: { in: assignments.map(({ territoryId }) => territoryId) } };
+  } else if (user.role === 'CHAMPION') {
+    assignmentScope = { championId: user.id };
+  }
+  const agents = await prisma.agent.findMany({
+    where: {
+      status: 'ACTIVE', isOnHold: false,
+      territory: { is: { type: 'DISTRICT', isActive: true } },
+      ...assignmentScope,
+    },
+    select: {
+      id: true, agentId: true, name: true, phoneNumber: true, businessName: true, venue: true,
+      territoryId: true, sectorId: true, cellId: true, villageId: true, locationVerified: true,
+      territory: { select: { name: true, parent: { select: { name: true } } } },
+      sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } },
+    },
+  });
+  return agents.map((agent) => ({
+      id: agent.agentId || agent.id,
+      agentId: agent.agentId,
+      localAgentId: agent.id,
+      localTerritoryId: agent.territoryId,
+      localSectorId: agent.sectorId,
+      localCellId: agent.cellId,
+      localVillageId: agent.villageId,
+      name: agent.name,
+      phoneNumber: agent.phoneNumber || '',
+      province: agent.territory.parent?.name || '',
+      district: agent.territory.name,
+      sector: agent.sector?.name || '',
+      cell: agent.cell?.name || '',
+      village: agent.village?.name || '',
+      businessName: agent.businessName || '',
+      activityStatus: 'Unknown',
+      isOnHold: false,
+      locationVerified: agent.locationVerified,
+      fieldLocation: {
+        territoryId: agent.territoryId,
+        sectorId: agent.sectorId,
+        cellId: agent.cellId,
+        villageId: agent.villageId,
+        venue: agent.venue || '',
+        locationVerified: agent.locationVerified,
+      },
+    }));
+}
+
 router.getIremboPlanningAgents = async (user, { includeInactive = false } = {}) => {
+  // A missing external activity feed must not break local visit and follow-up reports.
+  // In that case, use active Irembo agents already registered in this system; their
+  // transaction activity remains unknown rather than being guessed from local data.
+  if (!IREMBO_ACTIVITY_FEED_URL) return getLocalIremboPlanningAgents(user);
   const [feed, districts] = await Promise.all([fetchIremboActivityData(), allowedNetworkDistricts(user)]);
   const enriched = await enrichIremboTerritories(feed.agents);
   return scopedMoolaAgents(enriched, districts).filter((agent) => (includeInactive || agent.activityStatus === 'Active') && !agent.isOnHold);
 };
+router.getIremboPlanningSource = () => IREMBO_ACTIVITY_FEED_URL ? 'ACTIVITY_FEED' : 'LOCAL_REGISTRY';
 
 router.get('/audit-logs', authenticateToken, requireRole('ADMIN'), async (req, res) => {
   try {

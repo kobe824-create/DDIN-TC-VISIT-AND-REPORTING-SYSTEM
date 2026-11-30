@@ -2606,6 +2606,7 @@ html, body, #root {
 .request-notification-banner strong { color: #503d27; font-size: 14px; }
 .request-notification-banner small { color: #806a4f; font-size: 12px; }
 .request-notification-load-error { margin: 0 0 14px; color: #8c4a3d; font-size: 13px; }
+.request-notification-source-note { margin: 0 0 14px; color: #52618b; font-size: 13px; }
 .request-modal-backdrop { position: fixed; z-index: 1200; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(18 25 39 / 55%); }
 .request-modal { position: relative; width: min(650px, 100%); max-height: min(90vh, 850px); overflow-y: auto; padding: 28px; border: 1px solid #e6e9ef; border-radius: 16px; background: #fff; box-shadow: 0 22px 70px rgb(15 23 42 / 26%); }
 .request-modal-close { position: absolute; top: 16px; right: 16px; width: 38px; height: 38px; display: grid; place-items: center; border: 0; border-radius: 9px; color: #647083; background: #f3f5f8; }

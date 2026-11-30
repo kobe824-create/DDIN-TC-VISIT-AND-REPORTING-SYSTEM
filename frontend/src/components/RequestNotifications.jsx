@@ -43,6 +43,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
   const [destinationId, setDestinationId] = useState('');
   const [recipientId, setRecipientId] = useState('');
   const [error, setError] = useState('');
+  const [sourceNotice, setSourceNotice] = useState('');
   const [readStates, setReadStates] = useState({});
   const [activeKey, setActiveKey] = useState('');
   const [selectedKeys, setSelectedKeys] = useState([]);
@@ -75,9 +76,13 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
         rows = [...followUpRows, ...heldRows, ...moolaHeldRows, ...iremboRows, ...moolaRows];
         const failedSources = results.filter((result) => result.status === 'rejected').length;
         if (failedSources) setError(`${failedSources} request source${failedSources === 1 ? '' : 's'} could not load. Refresh to retry; available items are still shown.`);
+        setSourceNotice(results[3].status === 'fulfilled' && results[3].value.data?.iremboRosterSource === 'LOCAL_REGISTRY'
+          ? 'Irembo follow-ups use the agents registered in this system because the external Irembo activity feed is not configured.'
+          : '');
       } else {
         const { data } = await api.get('/api/v1/agents/notifications');
         rows = Array.isArray(data.notifications) ? data.notifications : [];
+        setSourceNotice('');
         if (!pageMode) rows = rows.filter((item) => tcIsUnread(item));
       }
       let states = readStates;
@@ -243,6 +248,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
         <div><small>NEW · LAST 48 HOURS</small><strong>{requests.filter((item) => !readStates[requestKey(item)]?.readAt && Date.now() - new Date(requestDate(item) || 0).getTime() < 48 * 60 * 60 * 1000).length}</strong></div>
       </section>
       {error && <p className="request-notification-load-error" role="status">{error}</p>}
+      {sourceNotice && <p className="request-notification-source-note" role="status">{sourceNotice}</p>}
       <section className="surface-card admin-inbox-card">
         <div className="admin-inbox-toolbar">
           <div className="admin-inbox-filters" role="tablist" aria-label="Filter requests">

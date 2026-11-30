@@ -1000,7 +1000,12 @@ router.get('/follow-ups', authenticateToken, requireRole('ADMIN', 'MANAGER'), as
       include: { tc: { select: { id: true, firstName: true, lastName: true, username: true } } },
       orderBy: [{ workDate: 'asc' }, { missedAgents: 'desc' }],
     });
-    res.json({ data: followUps, total: followUps.length, throughDate: lastClosedWorkday });
+    res.json({
+      data: followUps,
+      total: followUps.length,
+      throughDate: lastClosedWorkday,
+      iremboRosterSource: reportsRouter.getIremboPlanningSource(),
+    });
   } catch (error) {
     console.error('Field workday follow-up error:', error);
     res.status(500).json({ error: 'Could not load coordinator follow-ups.' });
