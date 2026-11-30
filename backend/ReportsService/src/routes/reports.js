@@ -620,7 +620,7 @@ async function enrichIremboTerritories(agents) {
       ...agent,
       localAgentId: local.id,
       localTerritoryId: local.territoryId,
-      venue: local.venue || agent.venue || '',
+      venue: local.venue || '',
       registryDistrict: agent.district || '',
       isOnHold: local.isOnHold,
       province: local.territory?.parent?.name || agent.province || '',
@@ -752,7 +752,7 @@ function isVenueAssignmentAudit(details) {
   const to = details?.to || {};
   const previousVenue = String(from.venue || '').trim();
   const assignedVenue = String(to.venue || '').trim();
-  return Boolean((previousVenue || assignedVenue) && previousVenue !== assignedVenue);
+  return Boolean(assignedVenue && previousVenue !== assignedVenue);
 }
 
 function createMovementTrackerRow(agent, events, tcId, network) {
