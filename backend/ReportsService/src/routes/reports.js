@@ -1174,15 +1174,15 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
       const moved = new Set();
       for (const transfer of allTcTransfers) {
         if (transfer.requestedByTcId !== tc.id || !territoryIds.has(transfer.fromTerritoryId)) continue;
-        if (transfer.status === 'COMPLETED' && transfer.externalAgentId) moved.add(transfer.externalAgentId);
+        if (transfer.status === 'COMPLETED' && denominator.has(transfer.externalAgentId)) moved.add(transfer.externalAgentId);
       }
       for (const relocation of allTcRelocations) {
         if (relocation.requestedByTcId !== tc.id || !territoryIds.has(relocation.fromTerritoryId)) continue;
-        if (relocation.status === 'APPROVED' && relocation.externalAgentId) moved.add(relocation.externalAgentId);
+        if (relocation.status === 'APPROVED' && denominator.has(relocation.externalAgentId)) moved.add(relocation.externalAgentId);
       }
       for (const audit of allTcVenueAudits) {
         if (audit.userId !== tc.id || !isVenueAssignmentAudit(audit.details) || !audit.resourceId) continue;
-        moved.add(audit.resourceId);
+        if (denominator.has(audit.resourceId)) moved.add(audit.resourceId);
       }
       const totalAgents = denominator.size;
       return {
@@ -1807,17 +1807,17 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       for (const transfer of allTcTransfers) {
         if (transfer.requestedByTcId !== assignment.id || !assignment.territoryIds.has(transfer.fromTerritoryId)) continue;
         const agentCode = agentCodeKey(transfer.agent?.agentId);
-        if (agentCode && transfer.status === 'COMPLETED') moved.add(agentCode);
+        if (agentCode && transfer.status === 'COMPLETED' && denominator.has(agentCode)) moved.add(agentCode);
       }
       for (const relocation of allTcRelocations) {
         if (relocation.requestedByTcId !== assignment.id || !assignment.territoryIds.has(relocation.fromTerritoryId)) continue;
         const agentCode = agentCodeKey(relocation.agent?.agentId);
-        if (agentCode && relocation.status === 'APPROVED') moved.add(agentCode);
+        if (agentCode && relocation.status === 'APPROVED' && denominator.has(agentCode)) moved.add(agentCode);
       }
       for (const audit of allTcVenueAudits) {
         if (audit.userId !== assignment.id || !isVenueAssignmentAudit(audit.details)) continue;
         const agentCode = agentCodeKey(venueAgentCodeById.get(audit.resourceId));
-        if (agentCode) moved.add(agentCode);
+        if (agentCode && denominator.has(agentCode)) moved.add(agentCode);
       }
       const totalAgents = denominator.size;
       return {
