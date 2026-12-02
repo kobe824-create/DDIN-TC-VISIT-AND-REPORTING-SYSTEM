@@ -622,7 +622,7 @@ async function enrichIremboTerritories(agents) {
     const key = agentCodeKey(row.agentId);
     const score = Number(String(row.agentId || '').trim() === preferredCodeByKey.get(key)) * 4
       + Number(!row.isOnHold) * 2
-      + Number(Boolean(String(row.venue || '').trim()));
+      + Number(hasAssignedVenue(row));
     if (score > (scoreByCode.get(key) ?? -1)) {
       byCode.set(key, row);
       scoreByCode.set(key, score);
@@ -940,7 +940,7 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         const key = agentCodeKey(agent?.agentId);
         if (!key) continue;
         const current = candidates.get(key);
-        const currentVenue = current?.venue || agent.venue || '';
+        const currentVenue = hasAssignedVenue(current) ? current.venue : hasAssignedVenue(agent) ? agent.venue : '';
         const acceptedTransfer = { id: transfer.id, requestedAt: transfer.requestedAt, acceptedAt: transfer.acceptedAt, recipientTcId: req.user.id, status: transfer.status };
         if (current) {
           candidates.set(key, { ...current, localAgentId: agent.id, localTerritoryId: agent.territoryId, acceptedTransfer, venue: currentVenue });
@@ -1862,8 +1862,10 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       ids.add(agentKey);
       currentRosterByTerritory.set(districtKey, ids);
       const existing = rosterAgentByCode.get(agentKey) || {};
+      const currentVenue = hasAssignedVenue(existing) ? existing.venue : '';
+      const nextVenue = hasAssignedVenue({ venue }) ? String(venue).trim() : '';
       rosterAgentByCode.set(agentKey, {
-        venue: existing.venue || String(venue || '').trim(),
+        venue: currentVenue || nextVenue,
         localAgentId: existing.localAgentId || localAgentId || '',
       });
     };
