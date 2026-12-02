@@ -10,6 +10,7 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 COPY prisma ./prisma
 COPY shared ./shared
+COPY scripts ./scripts
 RUN npm ci --omit=dev
 RUN npx prisma generate
 

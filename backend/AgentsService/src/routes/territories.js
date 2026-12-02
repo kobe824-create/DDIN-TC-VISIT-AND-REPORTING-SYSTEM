@@ -3,6 +3,7 @@ const router = express.Router();
 const prisma = require('../utils/prisma');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { logAction } = require('../utils/auditLog');
+const { isOfficialDistrictSector } = require('../../../shared/rwanda-territories');
 
 const parentTypeFor = { DISTRICT: 'PROVINCE', SECTOR: 'DISTRICT', CELL: 'SECTOR', VILLAGE: 'CELL' };
 async function validateTerritoryParent(type, parentId) {
@@ -15,14 +16,19 @@ async function validateTerritoryParent(type, parentId) {
 
 router.get('/', authenticateToken, async (req, res) => {
   const { type, parentId } = req.query;
-  if (req.user.role === 'TC') {
-    const assignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId: req.user.id, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } }, select: { territoryId: true } });
-    const districtIds = assignments.map(({ territoryId }) => territoryId);
+  const locationOptions = String(req.query.purpose || '').toUpperCase() === 'LOCATION';
+  if (req.user.role === 'TC' || locationOptions) {
+    const assignments = req.user.role === 'TC' ? await prisma.tcTerritoryAssignment.findMany({ where: { tcId: req.user.id, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } }, select: { territoryId: true } }) : [];
+    const districtIds = req.user.role === 'TC'
+      ? [...new Set(assignments.map(({ territoryId }) => territoryId))]
+      : (await prisma.territory.findMany({ where: { type: 'DISTRICT', isActive: true }, select: { id: true } })).map(({ id }) => id);
     if (!districtIds.length) return res.json([]);
-    const [districts, sectors] = await Promise.all([
+    const [districts, allSectors] = await Promise.all([
       prisma.territory.findMany({ where: { id: { in: districtIds }, type: 'DISTRICT', isActive: true }, select: { id: true, name: true, type: true, code: true, parentId: true, isActive: true } }),
       prisma.territory.findMany({ where: { type: 'SECTOR', isActive: true, parentId: { in: districtIds } }, select: { id: true, name: true, type: true, code: true, parentId: true, isActive: true } }),
     ]);
+    const districtNameById = new Map(districts.map(({ id, name }) => [id, name]));
+    const sectors = allSectors.filter((sector) => isOfficialDistrictSector(districtNameById.get(sector.parentId), sector.name));
     const provinceIds = [...new Set(districts.map(({ parentId }) => parentId).filter(Boolean))];
     const provinces = provinceIds.length ? await prisma.territory.findMany({ where: { id: { in: provinceIds }, type: 'PROVINCE' }, select: { id: true, name: true } }) : [];
     const provinceNameById = new Map(provinces.map(({ id, name }) => [id, name]));

@@ -19,7 +19,7 @@ export default function AdminAgentRelocation({ agent, onClose, onSaved }) {
 
   useEffect(() => {
     let cancelled = false;
-    api.get('/api/v1/territories')
+    api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } })
       .then(({ data }) => { if (!cancelled) setTerritories(Array.isArray(data) ? data.filter((item) => item.isActive) : []); })
       .catch((err) => { if (!cancelled) setError(err.response?.data?.error || 'Could not load active districts and areas.'); })
       .finally(() => { if (!cancelled) setLoadingAreas(false); });

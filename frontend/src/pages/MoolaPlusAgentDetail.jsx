@@ -54,7 +54,7 @@ function MoolaAgentDetail() {
   useEffect(() => {
     if (user?.role?.toUpperCase() !== 'TC') return;
     setTerritoriesStatus('loading');
-    api.get('/api/v1/territories').then(({ data }) => { setTerritories(data || []); setTerritoriesStatus('loaded'); }).catch((err) => {
+    api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } }).then(({ data }) => { setTerritories(data || []); setTerritoriesStatus('loaded'); }).catch((err) => {
       setTerritories([]);
       setTerritoriesStatus('error');
       setError((current) => current || err.response?.data?.error || 'Could not load relocation districts.');
@@ -73,7 +73,7 @@ function MoolaAgentDetail() {
     setTerritoriesStatus('loading');
     setError('');
     try {
-      const { data } = await api.get('/api/v1/territories');
+      const { data } = await api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } });
       setTerritories(data || []);
       setTerritoriesStatus('loaded');
     } catch (err) {

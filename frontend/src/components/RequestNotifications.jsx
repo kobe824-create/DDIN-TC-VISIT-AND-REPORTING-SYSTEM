@@ -3,6 +3,7 @@ import { Check, CheckCheck, Phone, Search, ShieldAlert, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import PageHeader from './PageHeader';
+import TerritoryLocationFields from './TerritoryLocationFields';
 
 const fullName = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(' ') || 'Coordinator';
 const telValue = (value) => String(value || '').replace(/[^\d+]/g, '');
@@ -38,6 +39,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
   const [open, setOpen] = useState(false);
   const [busyId, setBusyId] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [transferLocation, setTransferLocation] = useState({ territoryId: '', sectorId: '', cellId: '', villageId: '', venue: '' });
   const [reviewNote, setReviewNote] = useState('');
   const [targets, setTargets] = useState([]);
   const [destinationId, setDestinationId] = useState('');
@@ -114,7 +116,10 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
 
   const current = requests.find((item) => requestKey(item) === activeKey)
     || requests.find((item) => !dismissed.current.has(`${item.network || 'IREMBO'}-${item.id}`)) || requests[0];
-  useEffect(() => { setReviewNote(''); setConfirmed(false); setError(''); }, [current?.id]);
+  useEffect(() => {
+    setReviewNote(''); setConfirmed(false); setError('');
+    setTransferLocation({ territoryId: current?.toTerritory?.id || current?.toTerritoryId || '', sectorId: '', cellId: '', villageId: '', venue: '' });
+  }, [current?.id]);
   useEffect(() => {
     if (!isAdmin || current?.kind !== 'TRANSFER_HOLD') { setTargets([]); setDestinationId(''); setRecipientId(''); return; }
     let active = true;
@@ -183,6 +188,10 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
     if (!isAdmin && isTcTransfer(current) && !tcNeedsReview(current)) return;
     if (!isAdmin && decision === 'ACCEPT' && !current.adminRoutedAt && !confirmed) return;
     if (!isAdmin && decision === 'REJECT' && !reviewNote.trim()) { setError('Enter a reason for rejecting this transfer.'); return; }
+    if (!isAdmin && decision === 'ACCEPT' && transferLocation.venue.trim()
+      && (!transferLocation.territoryId || !transferLocation.sectorId || (Boolean(transferLocation.cellId) !== Boolean(transferLocation.villageId)))) {
+      setError('Choose a destination district and sector. Select both cell and village, or leave both blank.'); return;
+    }
     setBusyId(current.id); setError('');
     try {
       let resultData = null;
@@ -193,10 +202,16 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
       } else if (current.kind === 'MOOLA_RELOCATION') {
         ({ data: resultData } = await api.post(`/api/v1/visits/moola-plus/relocation-requests/${current.id}/review`, { action: decision, reviewNote: decision === 'REJECT' ? 'Relocation request rejected by administrator.' : '' }));
       } else if (current.kind === 'MOOLA_TRANSFER') {
-        ({ data: resultData } = await api.put(`/api/v1/visits/moola-plus/transfer-requests/${current.id}/review`, { decision, ...(decision === 'REJECT' ? { note: reviewNote.trim() } : {}) }));
+        ({ data: resultData } = await api.put(`/api/v1/visits/moola-plus/transfer-requests/${current.id}/review`, {
+          decision, ...(decision === 'REJECT' ? { note: reviewNote.trim() } : {}),
+          ...(decision === 'ACCEPT' && transferLocation.venue.trim() ? { location: transferLocation } : {}),
+        }));
       } else {
         const path = isAdmin ? `/api/v1/agents/relocation-requests/${current.id}/review` : `/api/v1/agents/transfer-requests/${current.id}/review`;
-        ({ data: resultData } = await api.put(path, { decision, ...(decision === 'REJECT' ? { note: isAdmin ? 'Relocation request rejected by administrator.' : reviewNote.trim() } : {}) }));
+        ({ data: resultData } = await api.put(path, {
+          decision, ...(decision === 'REJECT' ? { note: isAdmin ? 'Relocation request rejected by administrator.' : reviewNote.trim() } : {}),
+          ...(!isAdmin && decision === 'ACCEPT' && transferLocation.venue.trim() ? { location: transferLocation } : {}),
+        }));
       }
       dismissed.current.add(`${current.network || 'IREMBO'}-${current.id}`);
       if (pageMode && !isAdmin) {
@@ -377,12 +392,17 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
         </div>}
         {!isAdmin && tcNeedsReview(current) && !current.adminRoutedAt && <label className="request-confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!(current.agent?.phoneNumber || current.phoneNumber)} /><span>I called this number and confirmed the agent is in my territory.</span></label>}
         {!isAdmin && tcNeedsReview(current) && current.adminRoutedAt && <label className="request-confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I called the agent to confirm their arrival (optional).</span></label>}
+        {!isAdmin && tcNeedsReview(current) && <div className="request-transfer-location">
+          <strong>Assign a location now (optional)</strong>
+          <p>You can accept the transfer without a venue and add the full location later from Agent Moves.</p>
+          <TerritoryLocationFields value={transferLocation} onChange={setTransferLocation} idPrefix={`transfer-${current.id}`} />
+        </div>}
         {!isAdmin && tcNeedsReview(current) && <label className="request-rejection-field">Reason for rejection<textarea className="input" rows={2} maxLength={500} value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Explain why you cannot accept this agent" /></label>}
         {error && <p className="request-modal-error" role="alert">{error}</p>}
         <div className="request-modal-actions">
           {current.kind === 'TRANSFER_HOLD' ? <button type="button" className="btn btn-primary" onClick={routeHeldAgent} disabled={busyId === current.id || !destinationId || !recipientId}><Check size={16} />{busyId === current.id ? 'Sending…' : 'Assign to TC'}</button> : isAdmin || tcNeedsReview(current) ? <>
             <button type="button" className="btn btn-secondary" onClick={() => review('REJECT')} disabled={busyId === current.id || (!isAdmin && !reviewNote.trim())}>{busyId === current.id ? 'Saving…' : 'Reject'}</button>
-            <button type="button" className="btn btn-primary" onClick={() => review(isAdmin ? 'APPROVE' : 'ACCEPT')} disabled={busyId === current.id || (!isAdmin && !current.adminRoutedAt && (!confirmed || !(current.agent?.phoneNumber || current.phoneNumber)))}><Check size={16} />{busyId === current.id ? 'Saving…' : isAdmin ? 'Approve relocation' : 'Accept transfer'}</button>
+            <button type="button" className="btn btn-primary" onClick={() => review(isAdmin ? 'APPROVE' : 'ACCEPT')} disabled={busyId === current.id || (!isAdmin && !current.adminRoutedAt && (!confirmed || !(current.agent?.phoneNumber || current.phoneNumber))) || (!isAdmin && tcNeedsReview(current) && transferLocation.venue.trim() && (!transferLocation.territoryId || !transferLocation.sectorId || (Boolean(transferLocation.cellId) !== Boolean(transferLocation.villageId))))}><Check size={16} />{busyId === current.id ? 'Saving…' : isAdmin ? 'Approve relocation' : 'Accept transfer'}</button>
           </> : <span className="admin-inbox-status read">{tcNotificationStatus(current)}</span>}
         </div>
         </>}

@@ -108,9 +108,9 @@ export default function MoolaPlusReports() {
           </section>
           <section className="movement-progress-panel" aria-label="Moola Plus TC movement progress">
             <div className="movement-progress-heading"><div><h3>TC movement progress</h3><p>Unique completed transfers and relocations compared with each TC’s current assigned roster.</p></div><span>Live · all time</span></div>
-            <div className="table-scroll"><table className="data-table report-table movement-progress-table"><thead><tr><th>TC</th><th>Assigned districts</th><th>Moved / total agents</th><th>Remaining not moved</th></tr></thead><tbody>
-              {(movementReport?.progress || []).map((row) => <tr key={row.tcId}><td><strong>{row.name}</strong></td><td>{row.assignedDistricts}</td><td><strong>{Number(row.movedAgents || 0).toLocaleString()} / {Number(row.totalAgents || 0).toLocaleString()}</strong></td><td>{Number(row.remainingAgents || 0).toLocaleString()}</td></tr>)}
-              {!(movementReport?.progress || []).length && <tr><td className="report-empty" colSpan="4">No active TC territory assignments found.</td></tr>}
+            <div className="table-scroll"><table className="data-table report-table movement-progress-table"><thead><tr><th>TC</th><th>Assigned districts</th><th>Moved / total agents</th><th>Pending</th><th>Remaining not moved</th></tr></thead><tbody>
+              {(movementReport?.progress || []).map((row) => <tr key={row.tcId}><td><strong>{row.name}</strong></td><td>{row.assignedDistricts}</td><td><strong>{Number(row.movedAgents || 0).toLocaleString()} / {Number(row.totalAgents || 0).toLocaleString()}</strong></td><td>{Number(row.pendingAgents || 0).toLocaleString()}</td><td>{Number(row.remainingAgents || 0).toLocaleString()}</td></tr>)}
+              {!(movementReport?.progress || []).length && <tr><td className="report-empty" colSpan="5">No active TC territory assignments found.</td></tr>}
             </tbody></table></div>
           </section>
           <div className="table-scroll"><table className="data-table report-table movement-table"><thead><tr><th>Type</th><th>Agent & login</th><th>From</th><th>To</th><th>Requested by</th><th>Reviewed by</th><th>Status</th><th>Date</th></tr></thead><tbody>

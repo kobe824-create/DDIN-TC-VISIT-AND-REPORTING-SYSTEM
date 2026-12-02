@@ -33,7 +33,7 @@ export default function AgentForm() {
       setLoading(true);
       try {
         const [territoryResponse, agentResponse, usersResponse] = await Promise.all([
-          api.get('/api/v1/territories'),
+          api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } }),
           isEdit ? api.get(`/api/v1/agents/${id}`) : Promise.resolve({ data: null }),
           ['ADMIN', 'MANAGER'].includes(user?.role) ? api.get('/api/v1/users', { params: { role: 'CHAMPION', limit: 100 } }) : Promise.resolve({ data: { data: [] } }),
         ]);

@@ -20,13 +20,34 @@ const prisma = require('../AgentsService/src/utils/prisma');
 
 const catalogPath = path.join(__dirname, '..', 'data', 'rwanda-territory-catalog.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+const districtSectorAuthority = require('../shared/rwanda-district-sector-authority.json');
+const officialSectorNames = new Map(districtSectorAuthority.districts.map((district) => [normalize(district.name), new Map(district.sectors.map((sector) => [normalize(sector), sector]))]));
+const sourceSectorCorrections = new Map([
+  ['burera|rugengabali', 'RUGENDABARI'],
+  ['burera|rusarabuye', 'RUSARABUGE'],
+  ['kamonyi|rugarika', 'RUGALIKA'],
+  ['kayonza|mwili', 'MWIRI'],
+  ['nyamagabe|kibilizi', 'KIBIRIZI'],
+  ['rwamagana|gishali', 'GISHARI'],
+]);
+for (const district of catalog.districts) {
+  const districtKey = normalize(district.name);
+  const officialNames = officialSectorNames.get(districtKey);
+  if (!officialNames) throw new Error(`Territory catalog district ${district.name} is missing from the Rwanda districts-and-sectors workbook.`);
+  for (const sector of district.sectors) {
+    const key = `${districtKey}|${normalize(sector.name)}`;
+    sector.name = sourceSectorCorrections.get(key) || officialNames.get(normalize(sector.name)) || sector.name;
+  }
+}
 const apply = process.argv.includes('--apply');
 const fakeNames = new Set(['jermaine cole', 'jane champion', 'john tc']);
 const sectorAliases = new Map([
-  [normalize('Nyamagabe:Kibilizi'), ['Kibirizi']],
-  [normalize('Burera:Rugengabali'), ['Rugengabari']],
-  [normalize('Burera:Rusarabuye'), ['Rusarabuge']],
-  [normalize('Rwamagana:Gishali'), ['Gishari']],
+  [normalize('Nyamagabe:Kibirizi'), ['Kibilizi']],
+  [normalize('Burera:Rugendabari'), ['Rugengabali', 'Rugengabari', 'Rugendabar']],
+  [normalize('Burera:Rusarabuge'), ['Rusarabuye']],
+  [normalize('Kamonyi:Rugalika'), ['Rugarika']],
+  [normalize('Kayonza:Mwiri'), ['Mwili']],
+  [normalize('Rwamagana:Gishari'), ['Gishali']],
   [normalize('Rwamagana:Mwulire'), ['Mwurire']],
   [normalize('Kirehe:Nasho'), ['Ntasho']],
   [normalize('Bugesera:Ngeruka'), ['Ngeruke']],

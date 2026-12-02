@@ -2999,6 +2999,13 @@ html, body, #root {
 .moola-deposit-history h3 { display: flex; align-items: center; gap: 8px; color: #202c52; font-size: 14px; }
 .request-route-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 13px 0; }
 .request-route-fields label, .request-rejection-field { display: grid; gap: 6px; color: #525c75; font-size: 11px; font-weight: 650; }
+.request-transfer-location, .transfer-location-assignment { margin: 16px 0; padding: 16px; border: 1px solid #e4e7ef; border-radius: 12px; background: #f8f9fc; }
+.request-transfer-location > strong, .transfer-location-assignment h3 { color: #202a4e; font-size: 14px; }
+.request-transfer-location > p, .transfer-location-assignment > div > p { margin: 4px 0 12px; color: #667085; font-size: 12px; }
+.territory-location-fields .request-route-fields { margin: 12px 0 6px; }
+.territory-location-fields > small { color: #667085; font-size: 11px; }
+.territory-location-fields .territory-location-hint { color: #9a5419; }
+.move-tracker-tabs [role="tab"] { max-width: 270px; }
 .request-rejection-field { margin: 12px 0; }
 .request-rejection-field textarea { resize: vertical; }
 .visit-location-review { margin-top: 15px; padding: 14px; border: 1px solid #e2e8dc; border-radius: 9px; background: #f7faf6; }

@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeftRight, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Search, UsersRound } from 'lucide-react';
+import { Activity, ArrowLeftRight, Check, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Search, UsersRound } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { ErrorState, LoadingState } from '../components';
 import PageHeader from '../components/PageHeader';
+import TerritoryLocationFields from '../components/TerritoryLocationFields';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
 
 const tabs = [
   { id: 'ALL', label: 'All agents' },
   { id: 'MOVED_BY_ME', label: 'Moved by me' },
   { id: 'PENDING', label: 'Pending' },
+  { id: 'LOCATION_PENDING', label: 'Transferred · location pending' },
   { id: 'NOT_MOVED', label: 'Not moved yet' },
 ];
 
@@ -38,6 +40,10 @@ export default function AgentMoveTracker() {
   const [error, setError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [selectedLocationAgent, setSelectedLocationAgent] = useState(null);
+  const [locationDraft, setLocationDraft] = useState({ territoryId: '', sectorId: '', cellId: '', villageId: '', venue: '' });
+  const [locationSaving, setLocationSaving] = useState(false);
+  const [locationNotice, setLocationNotice] = useState('');
   const latestRequestRef = useRef(0);
   const requestActiveRef = useRef(false);
 
@@ -109,7 +115,31 @@ export default function AgentMoveTracker() {
     ALL: Number(summary.totalAgents || 0),
     MOVED_BY_ME: Number(summary.movedByMe || 0),
     PENDING: Number(summary.pending || 0),
+    LOCATION_PENDING: Number(summary.transferLocationPending || 0),
     NOT_MOVED: Number(summary.notMoved || 0),
+  };
+
+  const startLocationAssignment = (agent) => {
+    setSelectedLocationAgent(agent);
+    setLocationDraft({ territoryId: agent.territoryId || '', sectorId: '', cellId: '', villageId: '', venue: '' });
+    setLocationNotice('');
+  };
+
+  const saveTransferLocation = async () => {
+    if (!selectedLocationAgent || !locationDraft.territoryId || !locationDraft.sectorId || !locationDraft.cellId || !locationDraft.villageId || !locationDraft.venue.trim()) return;
+    setLocationSaving(true);
+    setLocationNotice('');
+    try {
+      const path = network === MOOLA_PLUS_NETWORK
+        ? `/api/v1/visits/moola-plus/agents/${encodeURIComponent(selectedLocationAgent.id)}/location-details`
+        : `/api/v1/agents/${encodeURIComponent(selectedLocationAgent.localAgentId)}/location-details`;
+      await api.patch(path, { ...locationDraft, venue: locationDraft.venue.trim() });
+      setSelectedLocationAgent(null);
+      setLocationNotice('Location saved. The agent has been removed from the transferred agents location-pending queue.');
+      await load();
+    } catch (err) {
+      setLocationNotice(err.response?.data?.error || 'Could not save this agent’s location.');
+    } finally { setLocationSaving(false); }
   };
 
   return <div className="page agent-move-tracker-page">
@@ -154,6 +184,7 @@ export default function AgentMoveTracker() {
       </div>
 
       {error && <ErrorState message={error} onRetry={() => setRetryKey((current) => current + 1)} />}
+      {locationNotice && <p className="request-notification-source-note" role="status">{locationNotice}</p>}
       {loading ? <LoadingState message="Loading agent movement history…" /> : !error && <>
         {rows.length ? <>
           <div className="table-scroll"><table className="data-table move-tracker-table">
@@ -162,13 +193,18 @@ export default function AgentMoveTracker() {
               <td><div className="table-person"><span className="table-avatar">{(agent.name || 'A').slice(0, 1).toUpperCase()}</span><span><strong>{agent.name}</strong><small>{agent.code || 'Agent code unavailable'}{agent.phone ? ` · ${agent.phone}` : ''}</small></span></div></td>
               <td><span className="move-tracker-location"><MapPin size={14} />{agent.district || 'Territory unavailable'}</span>{agent.location && <small className="move-tracker-subtext">{agent.location}</small>}</td>
               <td>{agent.movementType ? <span className={`move-kind-pill ${agent.movementType.toLowerCase()}`}>{agent.movementType === 'TRANSFER' ? 'Transfer' : 'Relocation'}</span> : '—'}</td>
-              <td><span className={`move-state-pill ${agent.status.toLowerCase().replaceAll('_', '-')}`}>{agent.status === 'NOT_MOVED' ? 'Not moved yet' : agent.status === 'PENDING' ? 'Pending' : agent.movedByMe ? 'Moved by you' : 'Moved'}</span></td>
+              <td><span className={`move-state-pill ${agent.status.toLowerCase().replaceAll('_', '-')}`}>{agent.transferLocationPending ? 'Transfer accepted · location needed' : agent.status === 'NOT_MOVED' ? 'Not moved yet' : agent.status === 'PENDING' ? 'Pending' : agent.movedByMe ? 'Moved by you' : 'Moved'}</span></td>
               <td>{dateLabel(agent.movedAt)}</td>
-              <td><span className="move-tracker-open">Open</span></td>
+              <td>{agent.transferLocationPending ? <button className="btn btn-secondary btn-sm" type="button" onClick={(event) => { event.stopPropagation(); startLocationAssignment(agent); }}>Assign location</button> : <span className="move-tracker-open">Open</span>}</td>
             </tr>)}</tbody>
           </table></div>
           <div className="agent-pagination"><span className="agent-pagination-range">Showing {total ? ((page - 1) * 25 + 1).toLocaleString() : 0}–{Math.min(page * 25, total).toLocaleString()} of {total.toLocaleString()}</span><div className="agent-pagination-controls" aria-label="Agent movement pages"><span>Page {page} of {Math.max(pages, 1)}</span><button className="agent-page-button" type="button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} aria-label="Previous page"><ChevronLeft size={17} /></button><button className="agent-page-button" type="button" disabled={!pages || page >= pages} onClick={() => setPage((current) => Math.min(pages, current + 1))} aria-label="Next page"><ChevronRight size={17} /></button></div></div>
         </> : <div className="move-tracker-empty"><Activity size={22} /><strong>No agents match these filters</strong><span>Try a different status, movement type, territory, or search.</span></div>}
+        {selectedLocationAgent && status === 'LOCATION_PENDING' && <section className="surface-card transfer-location-assignment">
+          <div><h3>Complete transfer location</h3><p>{selectedLocationAgent.name} · {selectedLocationAgent.code} · {selectedLocationAgent.district}</p></div>
+          <TerritoryLocationFields value={locationDraft} onChange={setLocationDraft} required districtLocked idPrefix={`tracker-location-${selectedLocationAgent.id}`} />
+          <div className="request-modal-actions"><button type="button" className="btn btn-secondary" onClick={() => setSelectedLocationAgent(null)} disabled={locationSaving}>Cancel</button><button type="button" className="btn btn-primary" onClick={() => void saveTransferLocation()} disabled={locationSaving || !locationDraft.territoryId || !locationDraft.sectorId || !locationDraft.cellId || !locationDraft.villageId || !locationDraft.venue.trim()}><Check size={16} />{locationSaving ? 'Saving…' : 'Save location'}</button></div>
+        </section>}
       </>}
     </section>
   </div>;

@@ -1,0 +1,603 @@
+{
+  "source": "Rwanda_Districts_and_Sectors.xlsx · List sheet",
+  "districtCount": 30,
+  "sectorPairCount": 416,
+  "districts": [
+    {
+      "name": "BURERA",
+      "province": "Amajyaruguru",
+      "sectors": [
+        "BUNGWE",
+        "BUTARO",
+        "CYANIKA",
+        "CYERU",
+        "GAHUNGA",
+        "GATEBE",
+        "GITOVU",
+        "KAGOGO",
+        "KINONI",
+        "KINYABABA",
+        "KIVUYE",
+        "NEMBA",
+        "RUGARAMA",
+        "RUGENDABARI",
+        "RUHUNDE",
+        "RUSARABUGE",
+        "RWERERE"
+      ]
+    },
+    {
+      "name": "GAKENKE",
+      "province": "Amajyaruguru",
+      "sectors": [
+        "BUSENGO",
+        "COKO",
+        "CYABINGO",
+        "GAKENKE",
+        "GASHENYI",
+        "JANJA",
+        "KAMUBUGA",
+        "KARAMBO",
+        "KIVURUGA",
+        "MATABA",
+        "MINAZI",
+        "MUGUNGA",
+        "MUHONDO",
+        "MUYONGWE",
+        "MUZO",
+        "NEMBA",
+        "RULI",
+        "RUSASA",
+        "RUSHASHI"
+      ]
+    },
+    {
+      "name": "GICUMBI",
+      "province": "Amajyaruguru",
+      "sectors": [
+        "BUKURE",
+        "BWISIGE",
+        "BYUMBA",
+        "CYUMBA",
+        "GITI",
+        "KAGEYO",
+        "KANIGA",
+        "MANYAGIRO",
+        "MIYOVE",
+        "MUKARANGE",
+        "MUKO",
+        "MUTETE",
+        "NYAMIYAGA",
+        "NYANKENKE",
+        "RUBAYA",
+        "RUKOMO",
+        "RUSHAKI",
+        "RUTARE",
+        "RUVUNE",
+        "RWAMIKO",
+        "SHANGASHA"
+      ]
+    },
+    {
+      "name": "MUSANZE",
+      "province": "Amajyaruguru",
+      "sectors": [
+        "BUSOGO",
+        "CYUVE",
+        "GACACA",
+        "GASHAKI",
+        "GATARAGA",
+        "KIMONYI",
+        "KINIGI",
+        "MUHOZA",
+        "MUKO",
+        "MUSANZE",
+        "NKOTSI",
+        "NYANGE",
+        "REMERA",
+        "RWAZA",
+        "SHINGIRO"
+      ]
+    },
+    {
+      "name": "RULINDO",
+      "province": "Amajyaruguru",
+      "sectors": [
+        "BASE",
+        "BUREGA",
+        "BUSHOKI",
+        "BUYOGA",
+        "CYINZUZI",
+        "CYUNGO",
+        "KINIHIRA",
+        "KISARO",
+        "MASORO",
+        "MBOGO",
+        "MURAMBI",
+        "NGOMA",
+        "NTARABANA",
+        "RUKOZO",
+        "RUSIGA",
+        "SHYORONGI",
+        "TUMBA"
+      ]
+    },
+    {
+      "name": "GISAGARA",
+      "province": "Amajyepfo",
+      "sectors": [
+        "GIKONKO",
+        "GISHUBI",
+        "KANSI",
+        "KIBIRIZI",
+        "KIGEMBE",
+        "MAMBA",
+        "MUGANZA",
+        "MUGOMBWA",
+        "MUKINDO",
+        "MUSHA",
+        "NDORA",
+        "NYANZA",
+        "SAVE"
+      ]
+    },
+    {
+      "name": "HUYE",
+      "province": "Amajyepfo",
+      "sectors": [
+        "GISHAMVU",
+        "HUYE",
+        "KARAMA",
+        "KIGOMA",
+        "KINAZI",
+        "MARABA",
+        "MBAZI",
+        "MUKURA",
+        "NGOMA",
+        "RUHASHYA",
+        "RUSATIRA",
+        "RWANIRO",
+        "SIMBI",
+        "TUMBA"
+      ]
+    },
+    {
+      "name": "KAMONYI",
+      "province": "Amajyepfo",
+      "sectors": [
+        "GACURABWENGE",
+        "KARAMA",
+        "KAYENZI",
+        "KAYUMBU",
+        "MUGINA",
+        "MUSAMBIRA",
+        "NGAMBA",
+        "NYAMIYAGA",
+        "NYARUBAKA",
+        "RUGALIKA",
+        "RUKOMA",
+        "RUNDA"
+      ]
+    },
+    {
+      "name": "MUHANGA",
+      "province": "Amajyepfo",
+      "sectors": [
+        "CYEZA",
+        "KABACUZI",
+        "KIBANGU",
+        "KIYUMBA",
+        "MUHANGA",
+        "MUSHISHIRO",
+        "NYABINONI",
+        "NYAMABUYE",
+        "NYARUSANGE",
+        "RONGI",
+        "RUGENDABARI",
+        "SHYOGWE"
+      ]
+    },
+    {
+      "name": "NYAMAGABE",
+      "province": "Amajyepfo",
+      "sectors": [
+        "BURUHUKIRO",
+        "CYANIKA",
+        "GASAKA",
+        "GATARE",
+        "KADUHA",
+        "KAMEGERI",
+        "KIBIRIZI",
+        "KIBUMBWE",
+        "KITABI",
+        "MBAZI",
+        "MUGANO",
+        "MUSANGE",
+        "MUSEBEYA",
+        "MUSHUBI",
+        "NKOMANE",
+        "TARE",
+        "UWINKINGI"
+      ]
+    },
+    {
+      "name": "NYANZA",
+      "province": "Amajyepfo",
+      "sectors": [
+        "BUSASAMANA",
+        "BUSORO",
+        "CYABAKAMYI",
+        "KIBIRIZI",
+        "KIGOMA",
+        "MUKINGO",
+        "MUYIRA",
+        "NTYAZO",
+        "NYAGISOZI",
+        "RWABICUMA"
+      ]
+    },
+    {
+      "name": "NYARUGURU",
+      "province": "Amajyepfo",
+      "sectors": [
+        "BUSANZE",
+        "CYAHINDA",
+        "KIBEHO",
+        "KIVU",
+        "MATA",
+        "MUGANZA",
+        "MUNINI",
+        "NGERA",
+        "NGOMA",
+        "NYABIMATA",
+        "NYAGISOZI",
+        "RUHERU",
+        "RURAMBA",
+        "RUSENGE"
+      ]
+    },
+    {
+      "name": "RUHANGO",
+      "province": "Amajyepfo",
+      "sectors": [
+        "BWERAMANA",
+        "BYIMANA",
+        "KABAGARI",
+        "KINAZI",
+        "KINIHIRA",
+        "MBUYE",
+        "MWENDO",
+        "NTONGWE",
+        "RUHANGO"
+      ]
+    },
+    {
+      "name": "BUGESERA",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GASHORA",
+        "JURU",
+        "KAMABUYE",
+        "MAREBA",
+        "MAYANGE",
+        "MUSENYI",
+        "MWOGO",
+        "NGERUKA",
+        "NTARAMA",
+        "NYAMATA",
+        "NYARUGENGE",
+        "RILIMA",
+        "RUHUHA",
+        "RWERU",
+        "SHYARA"
+      ]
+    },
+    {
+      "name": "GATSIBO",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GASANGE",
+        "GATSIBO",
+        "GITOKI",
+        "KABARORE",
+        "KAGEYO",
+        "KIRAMURUZI",
+        "KIZIGURO",
+        "MUHURA",
+        "MURAMBI",
+        "NGARAMA",
+        "NYAGIHANGA",
+        "REMERA",
+        "RUGARAMA",
+        "RWIMBOGO"
+      ]
+    },
+    {
+      "name": "KAYONZA",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GAHINI",
+        "KABARE",
+        "KABARONDO",
+        "MUKARANGE",
+        "MURAMA",
+        "MURUNDI",
+        "MWIRI",
+        "NDEGO",
+        "NYAMIRAMA",
+        "RUKARA",
+        "RURAMIRA",
+        "RWINKWAVU"
+      ]
+    },
+    {
+      "name": "KIREHE",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GAHARA",
+        "GATORE",
+        "KIGARAMA",
+        "KIGINA",
+        "KIREHE",
+        "MAHAMA",
+        "MPANGA",
+        "MUSAZA",
+        "MUSHIKIRI",
+        "NASHO",
+        "NYAMUGARI",
+        "NYARUBUYE"
+      ]
+    },
+    {
+      "name": "NGOMA",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GASHANDA",
+        "JARAMA",
+        "KAREMBO",
+        "KAZO",
+        "KIBUNGO",
+        "MUGESERA",
+        "MURAMA",
+        "MUTENDERI",
+        "REMERA",
+        "RUKIRA",
+        "RUKUMBERI",
+        "RURENGE",
+        "SAKE",
+        "ZAZA"
+      ]
+    },
+    {
+      "name": "NYAGATARE",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "GATUNDA",
+        "KARAMA",
+        "KARANGAZI",
+        "KATABAGEMU",
+        "KIYOMBE",
+        "MATIMBA",
+        "MIMURI",
+        "MUKAMA",
+        "MUSHERI",
+        "NYAGATARE",
+        "RUKOMO",
+        "RWEMPASHA",
+        "RWIMIYAGA",
+        "TABAGWE"
+      ]
+    },
+    {
+      "name": "RWAMAGANA",
+      "province": "Iburasirazuba",
+      "sectors": [
+        "FUMBWE",
+        "GAHENGERI",
+        "GISHARI",
+        "KARENGE",
+        "KIGABIRO",
+        "MUHAZI",
+        "MUNYAGA",
+        "MUNYIGINYA",
+        "MUSHA",
+        "MUYUMBU",
+        "MWULIRE",
+        "NYAKALIRO",
+        "NZIGE",
+        "RUBONA"
+      ]
+    },
+    {
+      "name": "KARONGI",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BWISHYURA",
+        "GASHARI",
+        "GISHYITA",
+        "GITESI",
+        "MUBUGA",
+        "MURAMBI",
+        "MURUNDI",
+        "MUTUNTU",
+        "RUBENGERA",
+        "RUGABANO",
+        "RUGANDA",
+        "RWANKUBA",
+        "TWUMBA"
+      ]
+    },
+    {
+      "name": "NGORORERO",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BWIRA",
+        "GATUMBA",
+        "HINDIRO",
+        "KABAYA",
+        "KAGEYO",
+        "KAVUMU",
+        "MATYAZO",
+        "MUHANDA",
+        "MUHORORO",
+        "NDARO",
+        "NGORORERO",
+        "NYANGE",
+        "SOVU"
+      ]
+    },
+    {
+      "name": "NYABIHU",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BIGOGWE",
+        "JENDA",
+        "JOMBA",
+        "KABATWA",
+        "KARAGO",
+        "KINTOBO",
+        "MUKAMIRA",
+        "MURINGA",
+        "RAMBURA",
+        "RUGERA",
+        "RUREMBO",
+        "SHYIRA"
+      ]
+    },
+    {
+      "name": "NYAMASHEKE",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BUSHEKERI",
+        "BUSHENGE",
+        "CYATO",
+        "GIHOMBO",
+        "KAGANO",
+        "KANJONGO",
+        "KARAMBI",
+        "KARENGERA",
+        "KIRIMBI",
+        "MACUBA",
+        "MAHEMBE",
+        "NYABITEKERI",
+        "RANGIRO",
+        "RUHARAMBUGA",
+        "SHANGI"
+      ]
+    },
+    {
+      "name": "RUBAVU",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BUGESHI",
+        "BUSASAMANA",
+        "CYANZARWE",
+        "GISENYI",
+        "KANAMA",
+        "KANZENZE",
+        "MUDENDE",
+        "NYAKIRIBA",
+        "NYAMYUMBA",
+        "NYUNDO",
+        "RUBAVU",
+        "RUGERERO"
+      ]
+    },
+    {
+      "name": "RUSIZI",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BUGARAMA",
+        "BUTARE",
+        "BWEYEYE",
+        "GASHONGA",
+        "GIHEKE",
+        "GIHUNDWE",
+        "GIKUNDAMVURA",
+        "GITAMBI",
+        "KAMEMBE",
+        "MUGANZA",
+        "MURURU",
+        "NKANKA",
+        "NKOMBO",
+        "NKUNGU",
+        "NYAKABUYE",
+        "NYAKARENZO",
+        "NZAHAHA",
+        "RWIMBOGO"
+      ]
+    },
+    {
+      "name": "RUTSIRO",
+      "province": "Iburengerazuba",
+      "sectors": [
+        "BONEZA",
+        "GIHANGO",
+        "KIGEYO",
+        "KIVUMU",
+        "MANIHIRA",
+        "MUKURA",
+        "MURUNDA",
+        "MUSASA",
+        "MUSHONYI",
+        "MUSHUBATI",
+        "NYABIRASI",
+        "RUHANGO",
+        "RUSEBEYA"
+      ]
+    },
+    {
+      "name": "GASABO",
+      "province": "Umujyi wa Kigali",
+      "sectors": [
+        "BUMBOGO",
+        "GATSATA",
+        "GIKOMERO",
+        "GISOZI",
+        "JABANA",
+        "JALI",
+        "KACYIRU",
+        "KIMIHURURA",
+        "KIMIRONKO",
+        "KINYINYA",
+        "NDERA",
+        "NDUBA",
+        "REMERA",
+        "RUSORORO",
+        "RUTUNGA"
+      ]
+    },
+    {
+      "name": "KICUKIRO",
+      "province": "Umujyi wa Kigali",
+      "sectors": [
+        "GAHANGA",
+        "GATENGA",
+        "GIKONDO",
+        "KAGARAMA",
+        "KANOMBE",
+        "KICUKIRO",
+        "KIGARAMA",
+        "MASAKA",
+        "NIBOYE",
+        "NYARUGUNGA"
+      ]
+    },
+    {
+      "name": "NYARUGENGE",
+      "province": "Umujyi wa Kigali",
+      "sectors": [
+        "GITEGA",
+        "KANYINYA",
+        "KIGALI",
+        "KIMISAGARA",
+        "MAGERAGERE",
+        "MUHIMA",
+        "NYAKABANDA",
+        "NYAMIRAMBO",
+        "NYARUGENGE",
+        "RWEZAMENYO"
+      ]
+    }
+  ]
+}

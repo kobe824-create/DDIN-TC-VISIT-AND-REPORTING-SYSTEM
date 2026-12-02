@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../utils/prisma');
+const { movementTimestamp, hasAssignedVenue, movementStatusForAgent } = require('../../../shared/agent-movement-status');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { coverageState, latestQualifiedVisits } = require('../../../shared/visit-coverage');
 const { isTransferRecipientExcluded } = require('../../../shared/transfer-routing');
@@ -759,33 +760,21 @@ function shapeMoolaAgent(agent, canSeeMoney) {
   return canSeeMoney ? { ...publicFields, totalDeposited } : publicFields;
 }
 
-const movementTimestamp = (event) => event.completedAt || event.reviewedAt || event.requestedAt || null;
-
-function movementStatusForAgent(agent, events = []) {
-  const chronological = [...events].sort((a, b) => {
-    const timestampDelta = new Date(movementTimestamp(b) || 0) - new Date(movementTimestamp(a) || 0);
-    if (timestampDelta) return timestampDelta;
-    // If records share a timestamp, a completed move wins over a pending request.
-    return Number(Boolean(b.successful)) - Number(Boolean(a.successful));
-  });
-  const latestMovement = chronological.find((event) => event.successful || event.pending) || null;
-  const hasAssignedVenue = Boolean(String(agent.venue || agent.fieldLocation?.venue || '').trim());
-  const status = hasAssignedVenue || latestMovement?.successful
-    ? 'MOVED'
-    : latestMovement?.pending ? 'PENDING' : 'NOT_MOVED';
-  return { chronological, latestMovement, hasAssignedVenue, status };
-}
-
 function isVenueAssignmentAudit(details) {
   const from = details?.from || {};
   const to = details?.to || {};
   const previousVenue = String(from.venue || '').trim();
   const assignedVenue = String(to.venue || '').trim();
-  return Boolean(assignedVenue && previousVenue !== assignedVenue);
+  return hasAssignedVenue({ venue: assignedVenue }) && previousVenue !== assignedVenue;
 }
 
 function createMovementTrackerRow(agent, events, tcId, network) {
-  const { chronological, latestMovement, hasAssignedVenue, status } = movementStatusForAgent(agent, events);
+  const acceptedTransfer = agent.acceptedTransfer
+    || (agent.pendingTransfer?.recipientTcId === tcId && agent.pendingTransfer?.acceptedAt ? agent.pendingTransfer : null);
+  const effectiveEvents = acceptedTransfer
+    ? [...events, { kind: 'TRANSFER', pending: true, requestedByTcId: tcId, requestedAt: acceptedTransfer.acceptedAt || acceptedTransfer.requestedAt }]
+    : events;
+  const { chronological, latestMovement, hasAssignedVenue, status } = movementStatusForAgent(agent, effectiveEvents);
   const successful = chronological.filter((event) => event.successful);
   const mine = successful.filter((event) => event.requestedByTcId === tcId);
   const latest = chronological.find((event) => event.requestedByTcId === tcId) || successful[0] || null;
@@ -797,10 +786,14 @@ function createMovementTrackerRow(agent, events, tcId, network) {
     name: displayName,
     phone: agent.phoneNumber || agent.phone || '',
     district,
+    territoryId: agent.localTerritoryId || agent.territoryId || agent.fieldLocation?.territoryId || '',
     location: [agent.sector, agent.cell, agent.village].filter(Boolean).join(' · '),
     inAssignedRoster: agent.inAssignedRoster !== false,
     status,
-    movedByMe: mine.length > 0,
+    transferLocationPending: Boolean(acceptedTransfer && !hasAssignedVenue),
+    transferId: acceptedTransfer?.id || '',
+    localAgentId: agent.localAgentId || '',
+    movedByMe: status === 'MOVED' && mine.length > 0,
     movementType: latest?.kind || (hasAssignedVenue ? 'RELOCATION' : null),
     movedAt: latest ? movementTimestamp(latest) : null,
     movedBy: latest?.requestedByName || '',
@@ -814,7 +807,7 @@ function createMovementTrackerRow(agent, events, tcId, network) {
 
 function movementTrackerResponse(rows, req, activitySummary = {}) {
   const rosterRows = rows.filter((row) => row.inAssignedRoster);
-  const movedByMe = rows.filter((row) => row.movedByMe);
+  const movedByMe = rows.filter((row) => row.inAssignedRoster && row.movedByMe);
   const distinctByType = (type) => new Set(movedByMe.filter((row) => row.movementType === type).map((row) => row.id)).size;
   const summary = {
     totalAgents: rosterRows.length,
@@ -826,17 +819,19 @@ function movementTrackerResponse(rows, req, activitySummary = {}) {
     venueAssignmentsByMe: activitySummary.venueAssignmentsByMe ?? 0,
     pending: rosterRows.filter((row) => row.status === 'PENDING').length,
     notMoved: rosterRows.filter((row) => row.status === 'NOT_MOVED').length,
+    transferLocationPending: rosterRows.filter((row) => row.transferLocationPending).length,
   };
   const search = String(req.query.search || '').trim().toLocaleLowerCase();
   const district = String(req.query.district || '').trim();
   const status = String(req.query.status || 'ALL').trim().toUpperCase();
   const kind = String(req.query.kind || 'ALL').trim().toUpperCase();
   const filtered = rows.filter((row) => {
-    if (status === 'MOVED_BY_ME' && !row.movedByMe) return false;
+    if (status === 'MOVED_BY_ME' && (!row.inAssignedRoster || row.status !== 'MOVED' || !row.movedByMe)) return false;
     if (status === 'ALL' && !row.inAssignedRoster) return false;
     if (status === 'PENDING' && row.status !== 'PENDING') return false;
     if (status === 'NOT_MOVED' && (!row.inAssignedRoster || row.status !== 'NOT_MOVED')) return false;
     if (status === 'MOVED' && (!row.inAssignedRoster || row.status !== 'MOVED')) return false;
+    if (status === 'LOCATION_PENDING' && !row.transferLocationPending) return false;
     if (kind !== 'ALL' && row.movementType !== kind) return false;
     if (district && normalizeDistrictName(row.district) !== normalizeDistrictName(district)) return false;
     if (search && ![row.name, row.code, row.phone, row.district, row.location].some((value) => String(value || '').toLocaleLowerCase().includes(search))) return false;
@@ -878,6 +873,16 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
       ]);
       const venueAssignmentAudits = venueAudits.filter((entry) => isVenueAssignmentAudit(entry.details));
       const roster = scopedMoolaAgents((await enrichIremboTerritories(feed.agents)).filter((agent) => !agent.isOnHold), districts);
+      const assignedDistrictIds = activeAssignments.map(({ territoryId }) => territoryId);
+      const acceptedTransfers = assignedDistrictIds.length ? await prisma.agentTransfer.findMany({
+        where: { recipientTcId: req.user.id, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null }, toTerritoryId: { in: assignedDistrictIds } },
+        select: {
+          id: true, agentId: true, requestedAt: true, acceptedAt: true,
+          status: true,
+          agent: { select: { id: true, agentId: true, name: true, phoneNumber: true, venue: true, territoryId: true, isOnHold: true, status: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } } },
+        },
+        orderBy: [{ acceptedAt: 'desc' }, { requestedAt: 'desc' }],
+      }) : [];
       const transferRows = await prisma.agentTransfer.findMany({
         where: { requestedByTcId: req.user.id, status: { in: ['PENDING', 'ON_HOLD', 'COMPLETED'] } },
         select: { agentId: true, requestedByTcId: true, requestedAt: true, completedAt: true, reviewedAt: true, status: true, fromTerritory: { select: { name: true } }, toTerritory: { select: { name: true } }, requestedByTc: { select: { firstName: true, lastName: true } }, agent: { select: { id: true, agentId: true, name: true, phoneNumber: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } } } },
@@ -929,6 +934,25 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
           localAgentId: agent.id, trackerKey: candidateKey, trackerFallback: true, inAssignedRoster: false,
         });
       }
+      for (const transfer of acceptedTransfers) {
+        const agent = transfer.agent;
+        if (!agent || agent.isOnHold || agent.status !== 'ACTIVE' || !assignedDistrictIds.includes(agent.territoryId)) continue;
+        const key = agentCodeKey(agent?.agentId);
+        if (!key) continue;
+        const current = candidates.get(key);
+        const currentVenue = current?.venue || agent.venue || '';
+        const acceptedTransfer = { id: transfer.id, requestedAt: transfer.requestedAt, acceptedAt: transfer.acceptedAt, recipientTcId: req.user.id, status: transfer.status };
+        if (current) {
+          candidates.set(key, { ...current, localAgentId: agent.id, localTerritoryId: agent.territoryId, acceptedTransfer, venue: currentVenue });
+        } else {
+          candidates.set(key, {
+          id: agent.agentId, agentId: agent.agentId, name: agent.name, phoneNumber: agent.phoneNumber || '',
+          district: agent.territory?.name || '', sector: agent.sector?.name || '', cell: agent.cell?.name || '', village: agent.village?.name || '', venue: currentVenue,
+          localAgentId: agent.id, localTerritoryId: agent.territoryId, trackerKey: key,
+            trackerFallback: true, inAssignedRoster: true, acceptedTransfer,
+          });
+        }
+      }
       const localIds = [...new Set([...candidates.values()].map((agent) => agent.localAgentId).filter(Boolean))];
       const [completedTransfers, approvedRelocations, allVenueAudits, adminMovementAudits] = localIds.length ? await Promise.all([
         prisma.agentTransfer.findMany({ where: { agentId: { in: localIds }, status: 'COMPLETED' }, select: { agentId: true, requestedByTcId: true, requestedAt: true, completedAt: true, status: true, fromTerritory: { select: { name: true } }, toTerritory: { select: { name: true } }, requestedByTc: { select: { firstName: true, lastName: true } } } }),
@@ -968,6 +992,16 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         }),
       ]);
       const venueAssignmentAudits = venueAudits.filter((entry) => isVenueAssignmentAudit(entry.details));
+      const acceptedTransfers = await prisma.moolaAgentTransfer.findMany({
+        where: { recipientTcId: req.user.id, toTerritoryId: { in: req.user.assignedTerritories || [] }, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null } },
+        select: { id: true, externalAgentId: true, agentName: true, loginName: true, phoneNumber: true, requestedAt: true, acceptedAt: true, status: true, toTerritory: { select: { id: true, name: true } } },
+        orderBy: [{ acceptedAt: 'desc' }, { requestedAt: 'desc' }],
+      });
+      const acceptedLocations = acceptedTransfers.length ? await prisma.moolaAgentLocation.findMany({
+        where: { externalAgentId: { in: acceptedTransfers.map(({ externalAgentId }) => externalAgentId) } },
+        select: { externalAgentId: true, territoryId: true, venue: true, isOnHold: true, territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } } },
+      }) : [];
+      const acceptedLocationById = new Map(acceptedLocations.map((location) => [location.externalAgentId, location]));
       const roster = await withMoolaFieldLocations(registry.agents, districts, true);
       const transferRows = await prisma.moolaAgentTransfer.findMany({
         where: { requestedByTcId: req.user.id, status: { in: ['PENDING', 'ON_HOLD', 'COMPLETED'] } },
@@ -1008,6 +1042,29 @@ router.get('/agent-movement-tracker', authenticateToken, requireRole('TC'), asyn
         if (assignedSource) candidates.set(candidateKey, {
           id: candidateKey, name: event.agentName, loginName: event.loginName, phone: event.phoneNumber || '',
           district: event.toTerritory?.name || event.fromTerritory?.name || '', sector: '', cell: '', village: '', trackerKey: candidateKey, inAssignedRoster: false,
+        });
+      }
+      for (const transfer of acceptedTransfers) {
+        const id = String(transfer.externalAgentId || '').trim();
+        if (!id) continue;
+        const existing = candidates.get(id);
+        const location = acceptedLocationById.get(id);
+        const currentTerritoryId = location?.territoryId || transfer.toTerritory?.id || '';
+        if (!(req.user.assignedTerritories || []).includes(currentTerritoryId) || location?.isOnHold) continue;
+        const acceptedTransfer = { id: transfer.id, requestedAt: transfer.requestedAt, acceptedAt: transfer.acceptedAt, recipientTcId: req.user.id, status: transfer.status };
+        if (existing) candidates.set(id, {
+          ...existing, acceptedTransfer, pendingTransfer: acceptedTransfer,
+          territoryId: location?.territoryId || existing.territoryId || transfer.toTerritory?.id || '',
+          district: location?.territory?.name || existing.district || transfer.toTerritory?.name || '',
+          venue: location?.venue || existing.venue || '',
+          sector: location?.sector?.name || existing.sector || '', cell: location?.cell?.name || existing.cell || '', village: location?.village?.name || existing.village || '',
+          fieldLocation: location ? { ...(existing.fieldLocation || {}), territoryId: location.territoryId, venue: location.venue, district: location.territory?.name, sector: location.sector?.name, cell: location.cell?.name, village: location.village?.name } : existing.fieldLocation,
+        });
+        else candidates.set(id, {
+          id, agentId: id, name: transfer.agentName, loginName: transfer.loginName, territoryId: transfer.toTerritory?.id || '',
+          phone: transfer.phoneNumber || '', district: location?.territory?.name || transfer.toTerritory?.name || '', sector: location?.sector?.name || '', cell: location?.cell?.name || '', village: location?.village?.name || '', venue: location?.venue || '',
+          ...(location ? { territoryId: location.territoryId, fieldLocation: { territoryId: location.territoryId, venue: location.venue, district: location.territory?.name, sector: location.sector?.name, cell: location.cell?.name, village: location.village?.name } } : {}),
+          trackerKey: id, inAssignedRoster: true, acceptedTransfer,
         });
       }
       const externalIds = [...candidates.keys()];
@@ -1164,7 +1221,7 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
       const ids = agentsByDistrict.get(districtKey) || new Set();
       ids.add(id);
       agentsByDistrict.set(districtKey, ids);
-      if (String(venue || '').trim()) {
+      if (hasAssignedVenue({ venue })) {
         const venueIds = venueAgentsByDistrict.get(districtKey) || new Set();
         venueIds.add(id);
         venueAgentsByDistrict.set(districtKey, venueIds);
@@ -1185,20 +1242,32 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
         for (const agent of localRoster) addMoolaRosterAgent(agent.territory?.name, agent.externalAgentId, agent.venue);
       }
     }
-    const [allTcTransfers, allTcRelocations, allTcVenueAudits] = progressTcIds.length ? await Promise.all([
+    const [allTcTransfers, allTcIncomingTransfers, allTcRelocations] = progressTcIds.length ? await Promise.all([
       prisma.moolaAgentTransfer.findMany({
         where: { requestedByTcId: { in: progressTcIds }, status: { in: ['PENDING', 'ON_HOLD', 'COMPLETED'] } },
         select: { requestedByTcId: true, externalAgentId: true, fromTerritoryId: true, status: true },
+      }),
+      prisma.moolaAgentTransfer.findMany({
+        where: { recipientTcId: { in: progressTcIds }, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null } },
+        select: { recipientTcId: true, externalAgentId: true, acceptedAt: true, requestedAt: true, status: true, toTerritoryId: true, toTerritory: { select: { name: true } } },
       }),
       prisma.moolaRelocationRequest.findMany({
         where: { requestedByTcId: { in: progressTcIds }, status: { in: ['PENDING', 'APPROVED'] } },
         select: { requestedByTcId: true, externalAgentId: true, fromTerritoryId: true, status: true },
       }),
-      prisma.auditLog.findMany({
-        where: { userId: { in: progressTcIds }, action: 'SAVE_TC_MOOLA_LOCATION_DETAILS', resourceType: 'MoolaAgentLocation' },
-        select: { userId: true, resourceId: true, details: true },
-      }),
     ]) : [[], [], []];
+    const acceptedMoolaLocations = allTcIncomingTransfers.length ? await prisma.moolaAgentLocation.findMany({
+      where: { externalAgentId: { in: [...new Set(allTcIncomingTransfers.map(({ externalAgentId }) => externalAgentId))] } },
+      select: { externalAgentId: true, territoryId: true, venue: true, isOnHold: true, territory: { select: { name: true } } },
+    }) : [];
+    const acceptedMoolaLocationById = new Map(acceptedMoolaLocations.map((location) => [location.externalAgentId, location]));
+    const currentAssignmentIds = new Set(progressAssignments.map(({ territoryId }) => territoryId));
+    for (const transfer of allTcIncomingTransfers) {
+      const location = acceptedMoolaLocationById.get(transfer.externalAgentId);
+      const currentTerritoryId = location?.territoryId || transfer.toTerritoryId;
+      if (!currentAssignmentIds.has(currentTerritoryId) || location?.isOnHold) continue;
+      addMoolaRosterAgent(location?.territory?.name || transfer.toTerritory?.name, transfer.externalAgentId, location?.venue || '');
+    }
     const progressByTc = [...new Map(progressAssignments.filter(({ tc }) => !isTransferRecipientExcluded(tc)).map((assignment) => [assignment.tcId, assignment.tc])).values()].map((tc) => {
       const assigned = progressAssignments.filter((assignment) => assignment.tcId === tc.id);
       const territoryIds = new Set(assigned.map(({ territoryId }) => territoryId));
@@ -1209,17 +1278,14 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
       for (const district of territoryNames) {
         for (const id of venueAgentsByDistrict.get(district) || []) if (denominator.has(id)) moved.add(id);
       }
+      const pending = new Set();
+      const markPending = (id) => { if (denominator.has(id) && !moved.has(id)) pending.add(id); };
       for (const transfer of allTcTransfers) {
-        if (transfer.requestedByTcId !== tc.id || !territoryIds.has(transfer.fromTerritoryId)) continue;
-        if (transfer.status === 'COMPLETED' && denominator.has(transfer.externalAgentId)) moved.add(transfer.externalAgentId);
+        if (transfer.requestedByTcId === tc.id && territoryIds.has(transfer.fromTerritoryId) && ['PENDING', 'ON_HOLD'].includes(transfer.status)) markPending(transfer.externalAgentId);
       }
+      for (const transfer of allTcIncomingTransfers) if (transfer.recipientTcId === tc.id) markPending(transfer.externalAgentId);
       for (const relocation of allTcRelocations) {
-        if (relocation.requestedByTcId !== tc.id || !territoryIds.has(relocation.fromTerritoryId)) continue;
-        if (relocation.status === 'APPROVED' && denominator.has(relocation.externalAgentId)) moved.add(relocation.externalAgentId);
-      }
-      for (const audit of allTcVenueAudits) {
-        if (audit.userId !== tc.id || !isVenueAssignmentAudit(audit.details) || !audit.resourceId) continue;
-        if (denominator.has(audit.resourceId)) moved.add(audit.resourceId);
+        if (relocation.requestedByTcId === tc.id && territoryIds.has(relocation.fromTerritoryId) && relocation.status === 'PENDING') markPending(relocation.externalAgentId);
       }
       const totalAgents = denominator.size;
       return {
@@ -1227,8 +1293,9 @@ router.get('/moola-plus/movements', authenticateToken, requireRole('ADMIN'), asy
         name: [tc.firstName, tc.lastName].filter(Boolean).join(' ') || tc.username,
         assignedDistricts: territoryIds.size,
         movedAgents: moved.size,
+        pendingAgents: pending.size,
         totalAgents,
-        remainingAgents: Math.max(0, totalAgents - moved.size),
+        remainingAgents: Math.max(0, totalAgents - moved.size - pending.size),
       };
     }).sort((a, b) => a.name.localeCompare(b.name));
     const transferTotal = Object.values(transferCounts).reduce((sum, value) => sum + value, 0);
@@ -1819,6 +1886,22 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
         for (const agent of localProgressRoster) addRosterAgent(agent.territory?.name, agent.agentId, agent.venue, agent.id);
       }
     }
+    const progressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
+    const acceptedRosterTransfers = progressTcIds.length && progressTerritoryIds.length ? await prisma.agentTransfer.findMany({
+      where: {
+        recipientTcId: { in: progressTcIds }, toTerritoryId: { in: progressTerritoryIds },
+        status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null },
+      },
+      select: {
+        toTerritory: { select: { name: true } },
+        agent: { select: { id: true, agentId: true, venue: true, isOnHold: true, status: true, territoryId: true, territory: { select: { name: true } } } },
+      },
+    }) : [];
+    for (const transfer of acceptedRosterTransfers) {
+      const agent = transfer.agent;
+      if (!agent || agent.isOnHold || agent.status !== 'ACTIVE' || !progressTerritoryIds.includes(agent.territoryId)) continue;
+      addRosterAgent(agent.territory?.name || transfer.toTerritory?.name, agent.agentId, agent.venue, agent.id);
+    }
     const progressLocalAgentIds = [...new Set([...rosterAgentByCode.values()].map(({ localAgentId }) => localAgentId).filter(Boolean))];
     const [progressTransfers, progressRelocations, progressVenueAudits, progressAdminAudits] = progressLocalAgentIds.length ? await Promise.all([
       prisma.agentTransfer.findMany({
@@ -1827,9 +1910,10 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
           OR: [
             { status: 'COMPLETED' },
             ...(progressTcIds.length ? [{ requestedByTcId: { in: progressTcIds }, status: { in: ['PENDING', 'ON_HOLD'] } }] : []),
+            ...(progressTcIds.length ? [{ recipientTcId: { in: progressTcIds }, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null } }] : []),
           ],
         },
-        select: { requestedByTcId: true, agentId: true, status: true, requestedAt: true, reviewedAt: true, completedAt: true },
+        select: { requestedByTcId: true, recipientTcId: true, acceptedAt: true, agentId: true, status: true, requestedAt: true, reviewedAt: true, completedAt: true },
       }),
       prisma.agentRelocationRequest.findMany({
         where: {
@@ -1856,10 +1940,17 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       events.push(event);
       progressEventsByAgentId.set(agentId, events);
     };
-    for (const transfer of progressTransfers) addProgressEvent(transfer.agentId, {
-      ...transfer, kind: 'TRANSFER', successful: transfer.status === 'COMPLETED',
-      pending: ['PENDING', 'ON_HOLD'].includes(transfer.status),
-    });
+    for (const transfer of progressTransfers) {
+      if (transfer.acceptedAt && transfer.recipientTcId) {
+        addProgressEvent(transfer.agentId, {
+          ...transfer, requestedByTcId: transfer.recipientTcId, kind: 'TRANSFER', successful: false, pending: true,
+          requestedAt: transfer.acceptedAt,
+        });
+      } else addProgressEvent(transfer.agentId, {
+        ...transfer, kind: 'TRANSFER', successful: transfer.status === 'COMPLETED',
+        pending: ['PENDING', 'ON_HOLD'].includes(transfer.status),
+      });
+    }
     for (const relocation of progressRelocations) addProgressEvent(relocation.agentId, {
       ...relocation, kind: 'RELOCATION', successful: relocation.status === 'APPROVED',
       pending: relocation.status === 'PENDING',

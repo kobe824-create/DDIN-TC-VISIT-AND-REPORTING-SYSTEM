@@ -39,7 +39,7 @@ export default function AgentActions({ agent, onAgentChange }) {
     setTerritoriesStatus('loading');
     setError('');
     try {
-      const { data } = await api.get('/api/v1/territories');
+      const { data } = await api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } });
       setTerritories(data || []);
       setTerritoriesStatus('loaded');
     } catch (err) {

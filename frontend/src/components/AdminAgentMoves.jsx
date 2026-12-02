@@ -31,7 +31,7 @@ export default function AdminAgentMoves({ network, agent, onComplete }) {
     setLoading(true);
     try {
       const [territoryResult, targetsResult] = await Promise.all([
-        api.get('/api/v1/territories'),
+        api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } }),
         api.get('/api/v1/agents/transfer-hold-targets'),
       ]);
       setTerritories(territoryResult.data || []);

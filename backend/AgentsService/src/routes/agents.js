@@ -9,6 +9,7 @@ const { decryptPii, encryptPii } = require('../../../shared/pii');
 const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
 const { isTransferRecipientExcluded } = require('../../../shared/transfer-routing');
 const { coverageState, kigaliDateKey, latestQualifiedVisits } = require('../../../shared/visit-coverage');
+const { isOfficialDistrictSector } = require('../../../shared/rwanda-territories');
 
 const queryIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(String).filter(Boolean);
 const isDatabaseSchemaError = (error) => ['P2021', 'P2022'].includes(error?.code);
@@ -463,7 +464,7 @@ async function validateAgentHierarchy({ territoryId, sectorId, cellId, villageId
   const ids = [territoryId, sectorId, cellId, villageId].filter(Boolean);
   const territories = await db.territory.findMany({
     where: { id: { in: ids } },
-    select: { id: true, type: true, parentId: true, isActive: true },
+    select: { id: true, name: true, type: true, parentId: true, isActive: true },
   });
   const byId = new Map(territories.map((territory) => [territory.id, territory]));
   const district = byId.get(territoryId);
@@ -472,6 +473,7 @@ async function validateAgentHierarchy({ territoryId, sectorId, cellId, villageId
   const village = byId.get(villageId);
   if (!district || district.type !== 'DISTRICT' || !district.isActive) return 'Choose an active district.';
   if (!sector || sector.type !== 'SECTOR' || !sector.isActive || sector.parentId !== district.id) return 'Choose an active sector inside the selected district.';
+  if (!isOfficialDistrictSector(district.name, sector.name)) return 'Choose a sector officially listed for the selected district.';
   if (!requireCellVillage && !cellId && !villageId) return null;
   if (!cell || cell.type !== 'CELL' || !cell.isActive || cell.parentId !== sector.id) return 'Choose an active cell inside the selected sector.';
   if (!village || village.type !== 'VILLAGE' || !village.isActive || village.parentId !== cell.id) return 'Choose an active village inside the selected cell.';
@@ -1894,7 +1896,12 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
     const transfer = await prisma.agentTransfer.findUnique({
       where: { id: req.params.id },
       include: {
-        agent: { select: { id: true, agentId: true, name: true } },
+        agent: {
+          select: {
+            id: true, agentId: true, name: true, territoryId: true, sectorId: true, cellId: true, villageId: true, venue: true,
+            territory: { select: { name: true } }, sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } },
+          },
+        },
         recipientTc: { select: { id: true, firstName: true, lastName: true, username: true } },
       },
     });
@@ -1924,8 +1931,33 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
     }
 
     if (!(req.user.assignedTerritories || []).includes(transfer.toTerritoryId)) return res.status(403).json({ error: 'You are no longer assigned to the destination district.' });
+    const requestedLocation = req.body.location && typeof req.body.location === 'object' ? req.body.location : null;
+    const requestedVenue = String(requestedLocation?.venue || '').trim();
+    let targetTerritoryId = transfer.toTerritoryId;
+    let locationAssignment = null;
+    if (requestedVenue) {
+      if (requestedVenue.length > 200) return res.status(400).json({ error: 'Venue must be 200 characters or fewer.' });
+      targetTerritoryId = String(requestedLocation.territoryId || transfer.toTerritoryId).trim();
+      if (!(req.user.assignedTerritories || []).includes(targetTerritoryId)) return res.status(403).json({ error: 'Choose a district assigned to your TC account.' });
+      const sectorId = String(requestedLocation.sectorId || '').trim();
+      const cellId = String(requestedLocation.cellId || '').trim();
+      const villageId = String(requestedLocation.villageId || '').trim();
+      if (!sectorId) return res.status(400).json({ error: 'Choose the sector before saving a venue.' });
+      const hierarchyError = await validateAgentHierarchy({ territoryId: targetTerritoryId, sectorId, cellId, villageId }, false);
+      if (hierarchyError) return res.status(400).json({ error: hierarchyError });
+      locationAssignment = { territoryId: targetTerritoryId, sectorId, cellId: cellId || null, villageId: villageId || null, venue: requestedVenue };
+    }
     const accepted = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, transfer.agentId, 'AGENT_MOVE');
+      const destinationAssignment = await tx.tcTerritoryAssignment.findFirst({
+        where: { tcId: req.user.id, territoryId: targetTerritoryId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } },
+        select: { id: true },
+      });
+      if (!destinationAssignment) {
+        const forbidden = new Error('You are no longer assigned to the selected district.');
+        forbidden.statusCode = 403;
+        throw forbidden;
+      }
       const pendingRelocation = await tx.agentRelocationRequest.findFirst({ where: { agentId: transfer.agentId, status: 'PENDING' }, select: { id: true } });
       if (pendingRelocation) {
         const conflict = new Error('This agent has a relocation request awaiting admin review. Resolve it before accepting the transfer.');
@@ -1934,7 +1966,7 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
       }
       const claimed = await tx.agentTransfer.updateMany({
         where: { id: transfer.id, recipientTcId: transfer.recipientTcId, status: 'PENDING', acceptedAt: null },
-        data: { recipientTcId: req.user.id, acceptedAt: new Date(), reviewedAt: new Date(), reviewNote },
+        data: { recipientTcId: req.user.id, toTerritoryId: targetTerritoryId, acceptedAt: new Date(), reviewedAt: new Date(), reviewNote },
       });
       if (!claimed.count) {
         const conflict = new Error('This transfer has already been reviewed.');
@@ -1942,8 +1974,12 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
         throw conflict;
       }
       const moved = await tx.agent.updateMany({ where: { id: transfer.agentId, territoryId: transfer.fromTerritoryId }, data: {
-        territoryId: transfer.toTerritoryId, sectorId: null, cellId: null, villageId: null,
-        address: null, registeredLatitude: null, registeredLongitude: null, gpsAccuracy: null, locationVerified: false,
+        territoryId: targetTerritoryId, sectorId: locationAssignment?.sectorId || null,
+        cellId: locationAssignment?.cellId || null, villageId: locationAssignment?.villageId || null,
+        venue: locationAssignment?.venue || null,
+        address: locationAssignment?.villageId ? await areaAddress({ villageId: locationAssignment.villageId }, tx) : null,
+        registeredLatitude: null, registeredLongitude: null, gpsAccuracy: null, locationVerified: false,
+        tcLocationDetailsCompletedAt: locationAssignment ? new Date() : null,
         isOnHold: false,
       } });
       if (!moved.count) {
@@ -1953,7 +1989,17 @@ router.put('/transfer-requests/:id/review', authenticateToken, requireTerritoryA
       }
       return tx.agentTransfer.findUnique({ where: { id: transfer.id } });
     });
-    await logAction(req.user.id, 'ACCEPT_AGENT_TRANSFER', 'Agent', transfer.agentId, { agentName: transfer.agent.name, agentCode: transfer.agent.agentId, transferId: transfer.id, toTerritoryId: transfer.toTerritoryId, note: reviewNote }, req);
+    await logAction(req.user.id, 'ACCEPT_AGENT_TRANSFER', 'Agent', transfer.agentId, {
+      agentName: transfer.agent.name, agentCode: transfer.agent.agentId, transferId: transfer.id,
+      toTerritoryId: targetTerritoryId, note: reviewNote,
+      ...(locationAssignment ? { location: locationAssignment } : {}),
+    }, req);
+    if (locationAssignment) await logAction(req.user.id, 'SAVE_TC_AGENT_LOCATION_DETAILS', 'Agent', transfer.agentId, {
+      agentName: transfer.agent.name, agentCode: transfer.agent.agentId,
+      from: { territoryId: transfer.agent.territoryId, sectorId: transfer.agent.sectorId, cellId: transfer.agent.cellId, villageId: transfer.agent.villageId, venue: transfer.agent.venue },
+      to: locationAssignment,
+      assignedDuringTransferAcceptance: true,
+    }, req);
     return res.json(accepted);
   } catch (error) {
     console.error('Transfer review failed:', error.code || error.name);
@@ -1970,7 +2016,8 @@ router.patch('/:id/location-details', authenticateToken, requireTerritoryAccess,
     } });
     if (!agent) return res.status(404).json({ error: 'Agent not found.' });
     if (!(req.user.assignedTerritories || []).includes(agent.territoryId)) return res.status(403).json({ error: 'This agent is outside your assigned district.' });
-    if (agent.tcLocationDetailsCompletedAt) return res.status(409).json({ error: 'These location details have already been saved once. Send a relocation request to an administrator for any correction.' });
+    const acceptedTransferBeforeSave = agent.tcLocationDetailsCompletedAt ? null : await prisma.agentTransfer.findFirst({ where: { agentId: agent.id, recipientTcId: req.user.id, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null }, toTerritoryId: agent.territoryId }, select: { id: true, toTerritoryId: true } });
+    if (agent.tcLocationDetailsCompletedAt && !acceptedTransferBeforeSave) return res.status(409).json({ error: 'These location details have already been saved once. Send a relocation request to an administrator for any correction.' });
 
     const territoryId = String(req.body.territoryId || agent.territoryId).trim();
     const sectorId = String(req.body.sectorId || '').trim();
@@ -1979,6 +2026,7 @@ router.patch('/:id/location-details', authenticateToken, requireTerritoryAccess,
     const venue = String(req.body.venue || '').trim();
     const assignedTerritories = req.user.assignedTerritories || [];
     if (!assignedTerritories.includes(territoryId)) return res.status(403).json({ error: 'Choose a district assigned to your TC account.' });
+    if (acceptedTransferBeforeSave && territoryId !== agent.territoryId) return res.status(400).json({ error: 'Keep this transfer location in the receiving district.' });
     if (!venue) return res.status(400).json({ error: 'Enter the agent’s venue.' });
     if (venue.length > 200) return res.status(400).json({ error: 'Venue must be 200 characters or fewer.' });
     const hierarchyError = await validateAgentHierarchy({ territoryId, sectorId, cellId, villageId });
@@ -1987,15 +2035,17 @@ router.patch('/:id/location-details', authenticateToken, requireTerritoryAccess,
     const locationChanged = agent.territoryId !== territoryId || agent.sectorId !== sectorId || agent.cellId !== cellId || agent.villageId !== villageId || agent.venue !== venue;
     const saved = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, agent.id, 'AGENT_MOVE');
-      const [current, pendingRequest, pendingTransfer] = await Promise.all([
+      const [current, pendingRequest, blockingTransfer, acceptedTransfer] = await Promise.all([
         tx.agent.findUnique({ where: { id: agent.id }, select: { territoryId: true, sectorId: true, cellId: true, villageId: true, venue: true, tcLocationDetailsCompletedAt: true } }),
         tx.agentRelocationRequest.findFirst({ where: { agentId: agent.id, status: 'PENDING' }, select: { id: true } }),
-        tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: { in: ['PENDING', 'ON_HOLD'] } }, select: { id: true } }),
+        tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: { in: ['PENDING', 'ON_HOLD'] }, acceptedAt: null }, select: { id: true } }),
+        tx.agentTransfer.findFirst({ where: { agentId: agent.id, recipientTcId: req.user.id, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null }, toTerritoryId: agent.territoryId }, select: { id: true } }),
       ]);
+      const acceptedTransferLocationWindow = Boolean(acceptedTransfer && !current?.tcLocationDetailsCompletedAt);
       if (!current || current.territoryId !== agent.territoryId) throw Object.assign(new Error('The agent’s territory changed. Reload the profile and try again.'), { statusCode: 409 });
       if (current.sectorId !== agent.sectorId || current.cellId !== agent.cellId || current.villageId !== agent.villageId || current.venue !== agent.venue) throw Object.assign(new Error('The agent’s location changed. Reload the profile before saving these details.'), { statusCode: 409 });
-      if (current.tcLocationDetailsCompletedAt) throw Object.assign(new Error('These location details have already been saved once. Send a relocation request to an administrator for any correction.'), { statusCode: 409 });
-      if (pendingRequest || pendingTransfer) throw Object.assign(new Error('Resolve the pending transfer or relocation request before saving location details.'), { statusCode: 409 });
+      if (current.tcLocationDetailsCompletedAt && !acceptedTransferLocationWindow) throw Object.assign(new Error('These location details have already been saved once. Send a relocation request to an administrator for any correction.'), { statusCode: 409 });
+      if (pendingRequest || blockingTransfer) throw Object.assign(new Error('Resolve the pending transfer or relocation request before saving location details.'), { statusCode: 409 });
       if (territoryId !== agent.territoryId) {
         const [approvedRelocation, completedTcTransfer] = await Promise.all([
           tx.agentRelocationRequest.findFirst({ where: { agentId: agent.id, status: 'APPROVED' }, select: { id: true } }),
@@ -2004,7 +2054,7 @@ router.patch('/:id/location-details', authenticateToken, requireTerritoryAccess,
         if (approvedRelocation || completedTcTransfer) throw Object.assign(new Error('This agent has already had a TC move. Ask an administrator to handle any further transfer or relocation.'), { statusCode: 409 });
       }
       const updated = await tx.agent.updateMany({
-        where: { id: agent.id, territoryId: agent.territoryId, tcLocationDetailsCompletedAt: null },
+        where: { id: agent.id, territoryId: agent.territoryId, ...(acceptedTransferLocationWindow ? {} : { tcLocationDetailsCompletedAt: null }) },
         data: {
           territoryId, sectorId, cellId, villageId, venue, address,
           ...(locationChanged ? { registeredLatitude: null, registeredLongitude: null, gpsAccuracy: null, locationVerified: false } : {}),

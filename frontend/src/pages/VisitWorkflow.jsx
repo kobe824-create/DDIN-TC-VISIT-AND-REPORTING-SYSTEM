@@ -178,7 +178,7 @@ export default function VisitWorkflow() {
         if (isMoolaPlus) {
           try {
             const [{ data: territories }, { data: config }, { data: geofence }] = await Promise.all([
-              api.get('/api/v1/territories'),
+              api.get('/api/v1/territories', { params: { purpose: 'LOCATION' } }),
               api.get('/api/v1/config/checklist').catch(() => ({ data: { schema: [] } })),
               api.get('/api/v1/config/geofence').catch(() => ({ data: { radiusMeters: 100 } })),
             ]);

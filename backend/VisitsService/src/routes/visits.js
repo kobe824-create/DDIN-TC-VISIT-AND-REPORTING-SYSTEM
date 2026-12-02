@@ -9,6 +9,7 @@ const prisma = require('../utils/prisma');
 const { logAction } = require('../utils/auditLog');
 const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
 const { isTransferRecipientExcluded } = require('../../../shared/transfer-routing');
+const { isOfficialDistrictSector } = require('../../../shared/rwanda-territories');
 const { calculateDistance } = require('../utils/gps');
 const { ACCEPTED_LOCATION_STATUSES, COMPLETED_VISIT_STATUSES } = require('../../../shared/visit-coverage');
 
@@ -178,9 +179,36 @@ async function validateMoolaFieldLocation({ territoryId, sectorId, cellId, villa
   const village = byId.get(ids[3]);
   if (!district || district.type !== 'DISTRICT' || !district.isActive) return { error: 'Choose an active district.' };
   if (!sector || sector.type !== 'SECTOR' || !sector.isActive || sector.parentId !== district.id) return { error: 'Choose an active sector inside the selected district.' };
+  if (!isOfficialDistrictSector(district.name, sector.name)) return { error: 'Choose a sector officially listed for the selected district.' };
   if (!cell || cell.type !== 'CELL' || !cell.isActive || cell.parentId !== sector.id) return { error: 'Choose an active cell inside the selected sector.' };
   if (!village || village.type !== 'VILLAGE' || !village.isActive || village.parentId !== cell.id) return { error: 'Choose an active village inside the selected cell.' };
   return { location: { territoryId: district.id, sectorId: sector.id, cellId: cell.id, villageId: village.id, sectorName: sector.name, cellName: cell.name, villageName: village.name, venue: String(venue).trim() } };
+}
+
+async function validateMoolaTransferLocation({ territoryId, sectorId, cellId, villageId, venue }) {
+  const ids = [territoryId, sectorId, cellId, villageId].map((value) => String(value || '').trim());
+  if (!ids[0] || !ids[1] || !String(venue || '').trim()) return { error: 'Choose the destination district and sector, and enter the venue.' };
+  if (Boolean(ids[2]) !== Boolean(ids[3])) return { error: 'Choose both cell and village, or leave both blank.' };
+  if (String(venue).trim().length > 200) return { error: 'Venue must be 200 characters or fewer.' };
+  const areas = await prisma.territory.findMany({ where: { id: { in: ids.filter(Boolean) } }, select: { id: true, name: true, type: true, parentId: true, isActive: true } });
+  const byId = new Map(areas.map((area) => [area.id, area]));
+  const district = byId.get(ids[0]);
+  const sector = byId.get(ids[1]);
+  if (!district || district.type !== 'DISTRICT' || !district.isActive) return { error: 'Choose an active district.' };
+  if (!sector || sector.type !== 'SECTOR' || !sector.isActive || sector.parentId !== district.id) return { error: 'Choose an active sector inside the selected district.' };
+  if (!isOfficialDistrictSector(district.name, sector.name)) return { error: 'Choose a sector officially listed for the selected district.' };
+  let cell = null;
+  let village = null;
+  if (ids[2]) {
+    cell = byId.get(ids[2]);
+    village = byId.get(ids[3]);
+    if (!cell || cell.type !== 'CELL' || !cell.isActive || cell.parentId !== sector.id) return { error: 'Choose an active cell inside the selected sector.' };
+    if (!village || village.type !== 'VILLAGE' || !village.isActive || village.parentId !== cell.id) return { error: 'Choose an active village inside the selected cell.' };
+  }
+  return { location: {
+    territoryId: district.id, sectorId: sector.id, cellId: cell?.id || null, villageId: village?.id || null,
+    sectorName: sector.name, cellName: cell?.name || null, villageName: village?.name || null, venue: String(venue).trim(),
+  } };
 }
 
 async function moolaDistrictForAgent(agent, location = null) {
@@ -303,22 +331,25 @@ router.patch('/moola-plus/agents/:externalAgentId/location-details', authenticat
     if (!agent) return res.status(404).json({ error: 'Moola Plus agent not found in the upstream registry.' });
     const source = await moolaDistrictForAgent(agent, existing);
     if (!source || !(req.user.assignedTerritories || []).includes(source.id)) return res.status(403).json({ error: 'This agent is outside your assigned district.' });
-    if (existing?.tcLocationDetailsCompletedAt) return res.status(409).json({ error: 'These location details have already been saved once. Send a relocation request to an administrator for any correction.' });
+    const acceptedTransferBeforeSave = existing?.tcLocationDetailsCompletedAt ? null : await prisma.moolaAgentTransfer.findFirst({ where: { externalAgentId, recipientTcId: req.user.id, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null }, toTerritoryId: source.id }, select: { id: true } });
+    if (existing?.tcLocationDetailsCompletedAt && !acceptedTransferBeforeSave) return res.status(409).json({ error: 'These location details have already been saved once. Send a relocation request to an administrator for any correction.' });
     const territoryId = String(req.body.territoryId || source.id).trim();
     if (territoryId !== source.id) return res.status(400).json({ error: 'This one-time update is limited to the agent’s current district. Use a transfer to move the agent to another TC.' });
     const locationResult = await validateMoolaFieldLocation({ ...req.body, territoryId });
     if (locationResult.error) return res.status(400).json({ error: locationResult.error });
     const result = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, externalAgentId, 'AGENT_MOVE');
-      const [current, pendingTransfer, pendingRelocation] = await Promise.all([
+      const [current, blockingTransfer, acceptedTransfer, pendingRelocation] = await Promise.all([
         tx.moolaAgentLocation.findUnique({ where: { externalAgentId } }),
-        tx.moolaAgentTransfer.findFirst({ where: { externalAgentId, status: { in: ['PENDING', 'ON_HOLD'] } }, select: { id: true } }),
+        tx.moolaAgentTransfer.findFirst({ where: { externalAgentId, status: { in: ['PENDING', 'ON_HOLD'] }, acceptedAt: null }, select: { id: true } }),
+        tx.moolaAgentTransfer.findFirst({ where: { externalAgentId, recipientTcId: req.user.id, status: { in: ['PENDING', 'COMPLETED'] }, acceptedAt: { not: null }, toTerritoryId: source.id }, select: { id: true } }),
         tx.moolaRelocationRequest.findFirst({ where: { externalAgentId, status: 'PENDING' }, select: { id: true } }),
       ]);
+      const acceptedTransferLocationWindow = Boolean(acceptedTransfer && !current?.tcLocationDetailsCompletedAt);
       if (current?.territoryId && current.territoryId !== source.id) throw conflict('The agent’s district changed. Reload the profile and try again.');
       if ((!existing && current) || (existing && (!current || current.sectorId !== existing.sectorId || current.cellId !== existing.cellId || current.villageId !== existing.villageId || current.venue !== existing.venue))) throw conflict('The agent’s location changed. Reload the profile before saving these details.');
-      if (current?.tcLocationDetailsCompletedAt) throw conflict('These location details have already been saved once. Send a relocation request to an administrator for any correction.');
-      if (pendingTransfer || pendingRelocation) throw conflict('Resolve the pending transfer or relocation request before saving location details.');
+      if (current?.tcLocationDetailsCompletedAt && !acceptedTransferLocationWindow) throw conflict('These location details have already been saved once. Send a relocation request to an administrator for any correction.');
+      if (blockingTransfer || pendingRelocation) throw conflict('Resolve the pending transfer or relocation request before saving location details.');
       const target = locationResult.location;
       const locationChanged = !current || current.sectorId !== target.sectorId || current.cellId !== target.cellId || current.villageId !== target.villageId || current.venue !== target.venue;
       return tx.moolaAgentLocation.upsert({
@@ -584,6 +615,17 @@ router.put('/moola-plus/transfer-requests/:id/review', authenticateToken, requir
       && (req.user.assignedTerritories || []).includes(transfer.toTerritoryId);
     if (!isDirectRecipient && !isLegacyTrainingRoute) return res.status(403).json({ error: 'This transfer was sent to another coordinator.' });
     if (decision === 'ACCEPT' && !(req.user.assignedTerritories || []).includes(transfer.toTerritoryId)) return res.status(403).json({ error: 'You are no longer assigned to the destination district.' });
+    const requestedLocation = req.body.location && typeof req.body.location === 'object' ? req.body.location : null;
+    const requestedVenue = String(requestedLocation?.venue || '').trim();
+    let targetTerritoryId = transfer.toTerritoryId;
+    let locationAssignment = null;
+    if (decision === 'ACCEPT' && requestedVenue) {
+      targetTerritoryId = String(requestedLocation.territoryId || transfer.toTerritoryId).trim();
+      if (!(req.user.assignedTerritories || []).includes(targetTerritoryId)) return res.status(403).json({ error: 'Choose a district assigned to your TC account.' });
+      const validated = await validateMoolaTransferLocation({ ...requestedLocation, territoryId: targetTerritoryId });
+      if (validated.error) return res.status(400).json({ error: validated.error });
+      locationAssignment = validated.location;
+    }
     const result = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, transfer.externalAgentId, 'AGENT_MOVE');
       const current = await tx.moolaAgentTransfer.findUnique({ where: { id: transfer.id } });
@@ -596,16 +638,36 @@ router.put('/moola-plus/transfer-requests/:id/review', authenticateToken, requir
         if (current.fromTerritoryId) await tx.moolaAgentLocation.upsert({ where: { externalAgentId: current.externalAgentId }, create: { externalAgentId: current.externalAgentId, agentName: current.agentName, loginName: current.loginName, territoryId: current.fromTerritoryId, updatedById: req.user.id, isOnHold: true }, update: { isOnHold: true, updatedById: req.user.id } });
         return tx.moolaAgentTransfer.findUnique({ where: { id: current.id } });
       }
-      const [pendingRelocation, moved] = await Promise.all([
+      const [pendingRelocation, destinationAssignment] = await Promise.all([
         tx.moolaRelocationRequest.findFirst({ where: { externalAgentId: current.externalAgentId, status: 'PENDING' }, select: { id: true } }),
-        tx.moolaAgentTransfer.updateMany({ where: { id: current.id, recipientTcId: current.recipientTcId, status: 'PENDING', acceptedAt: null }, data: { recipientTcId: req.user.id, acceptedAt: now, reviewedAt: now, reviewNote } }),
+        tx.tcTerritoryAssignment.findFirst({ where: { tcId: req.user.id, territoryId: targetTerritoryId, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } }, select: { id: true } }),
       ]);
       if (pendingRelocation) throw conflict('This agent has a relocation request awaiting administrator review. Resolve it before accepting the transfer.');
+      if (!destinationAssignment) throw Object.assign(new Error('You are no longer assigned to the selected destination district.'), { statusCode: 403 });
+      const moved = await tx.moolaAgentTransfer.updateMany({ where: { id: current.id, recipientTcId: current.recipientTcId, status: 'PENDING', acceptedAt: null }, data: { recipientTcId: req.user.id, toTerritoryId: targetTerritoryId, acceptedAt: now, reviewedAt: now, reviewNote } });
       if (!moved.count) throw conflict('This Moola Plus transfer has already been reviewed.');
-      await tx.moolaAgentLocation.upsert({ where: { externalAgentId: current.externalAgentId }, create: { externalAgentId: current.externalAgentId, agentName: current.agentName, loginName: current.loginName, territoryId: current.toTerritoryId, updatedById: req.user.id }, update: { territoryId: current.toTerritoryId, sectorId: null, cellId: null, villageId: null, sectorName: null, cellName: null, villageName: null, venue: null, latitude: null, longitude: null, accuracy: null, locationVerified: false, firstLocationCapturedAt: null, isOnHold: false, updatedById: req.user.id } });
+      await tx.moolaAgentLocation.upsert({
+        where: { externalAgentId: current.externalAgentId },
+        create: {
+          externalAgentId: current.externalAgentId, agentName: current.agentName, loginName: current.loginName,
+          territoryId: targetTerritoryId, ...(locationAssignment || {}),
+          ...(locationAssignment ? { tcLocationDetailsCompletedAt: now } : {}), updatedById: req.user.id,
+        },
+        update: {
+          territoryId: targetTerritoryId,
+          sectorId: locationAssignment?.sectorId || null, cellId: locationAssignment?.cellId || null, villageId: locationAssignment?.villageId || null,
+          sectorName: locationAssignment?.sectorName || null, cellName: locationAssignment?.cellName || null, villageName: locationAssignment?.villageName || null,
+          venue: locationAssignment?.venue || null, latitude: null, longitude: null, accuracy: null, locationVerified: false,
+          firstLocationCapturedAt: null, firstVisitCompletedAt: null, tcLocationDetailsCompletedAt: locationAssignment ? now : null,
+          isOnHold: false, updatedById: req.user.id,
+        },
+      });
       return tx.moolaAgentTransfer.findUnique({ where: { id: current.id } });
     }, { maxWait: 10000, timeout: 15000 });
     await logAction(req.user.id, decision === 'ACCEPT' ? 'ACCEPT_MOOLA_AGENT_TRANSFER' : 'REJECT_MOOLA_AGENT_TRANSFER', 'MoolaAgentTransfer', result.id, { externalAgentId: result.externalAgentId, toTerritoryId: result.toTerritoryId, reviewNote }, req);
+    if (decision === 'ACCEPT' && locationAssignment) await logAction(req.user.id, 'SAVE_TC_MOOLA_LOCATION_DETAILS', 'MoolaAgentLocation', result.externalAgentId, {
+      agentName: transfer.agentName, loginName: transfer.loginName, from: null, to: locationAssignment, assignedDuringTransferAcceptance: true,
+    }, req);
     res.json(result);
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
