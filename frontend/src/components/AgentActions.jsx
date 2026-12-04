@@ -49,15 +49,15 @@ export default function AgentActions({ agent, onAgentChange }) {
   };
 
   const openLocationForm = (nextMode) => {
-    if (nextMode === 'REQUEST' && tcMoveUsed) {
-      setError('This agent has already had a TC move. Ask an administrator to handle any further transfer or relocation.');
-      return;
-    }
     setMode(nextMode);
     setError('');
     setNotice('');
     setReason('');
-    if (nextMode === 'INITIAL') setTerritoryId(agent.territoryId || '');
+    setTerritoryId(agent.territoryId || '');
+    setSectorId(agent.sectorId || '');
+    setCellId(agent.cellId || '');
+    setVillageId(agent.villageId || '');
+    setVenue(agent.venue || '');
     void loadTerritories();
   };
 
@@ -65,10 +65,6 @@ export default function AgentActions({ agent, onAgentChange }) {
     event.preventDefault();
     setError('');
     setNotice('');
-    if (mode === 'REQUEST' && tcMoveUsed) {
-      setError('This agent has already had a TC move. Ask an administrator to handle any further transfer or relocation.');
-      return;
-    }
     if (!territoryId || !sectorId || !cellId || !villageId || !venue.trim()) {
       setError('Choose the agent’s sector, cell and village, and enter the venue.');
       return;
@@ -153,14 +149,23 @@ export default function AgentActions({ agent, onAgentChange }) {
     <div className="detail-panel-heading"><span className="detail-icon gps-icon"><ArrowRightLeft size={17} /></span><div><h3>Agent location and moves</h3><p>Complete the location details once. Later changes require administrator review.</p></div></div>
 
     {relocation ? <div className="agent-request-status" role="status"><strong>Location change awaiting administrator review</strong><span>{relocation.destinationPath || relocation.toTerritory?.name ? `Destination: ${relocation.destinationPath || relocation.toTerritory?.name}${relocation.destinationVenue || relocation.toVenue ? ` · ${relocation.destinationVenue || relocation.toVenue}` : ''} · ` : ''}Requested {relocation.requestedAt ? new Date(relocation.requestedAt).toLocaleDateString() : 'just now'} · the saved location stays active until approval.</span></div>
-      : activeTransfer ? <div className="agent-request-status"><strong>{activeTransfer.acceptedAt ? 'Transfer accepted — record the new location before visiting' : `Transfer request pending in ${currentTransfer}`}</strong><span>{activeTransfer.acceptedAt ? 'Open Start visit to capture the agent’s current GPS and village.' : 'The agent remains assigned to this district until the receiving TC reviews the request.'}</span></div>
+      : activeTransfer ? <>
+        <div className="agent-request-status"><strong>{activeTransfer.acceptedAt ? 'Transfer accepted — record the new location before visiting' : `Transfer request pending in ${currentTransfer}`}</strong><span>{activeTransfer.acceptedAt ? 'Confirm the agent’s location in your territory here. GPS is captured during the first visit.' : 'The agent remains assigned to this district until the receiving TC reviews the request.'}</span></div>
+        {activeTransfer.acceptedAt && (mode === 'INITIAL' || mode === 'REQUEST'
+          ? <LocationForm {...{ mode, agent, districts, territoryId, setTerritoryId, sectors, cells, villages, sectorId, setSectorId, cellId, setCellId, villageId, setVillageId, venue, setVenue, reason, setReason, saving, error, territoriesStatus, onSubmit: submitLocation, onCancel: () => setMode('') }} />
+          : <button type="button" className="agent-transfer-toggle" onClick={() => openLocationForm(hasSavedLocationDetails ? 'REQUEST' : 'INITIAL')}><MapPin size={15} />Relocate within my territory</button>)}
+      </>
         : !hasSavedLocationDetails ? <>
           <div className="agent-request-status"><strong>Current district: {currentDistrict}</strong><span>Fill in the sector, cell, village and venue. This save is available once; later corrections go to an administrator.</span></div>
           {mode !== 'INITIAL' && <button type="button" className="agent-transfer-toggle" onClick={() => openLocationForm('INITIAL')}><MapPin size={15} />{tcMoveUsed ? 'Complete missing location details' : 'Relocate within my territory'}</button>}
           {mode === 'INITIAL' && <LocationForm {...{ mode, agent, districts, territoryId, setTerritoryId, sectors, cells, villages, sectorId, setSectorId, cellId, setCellId, villageId, setVillageId, venue, setVenue, reason, setReason, saving, error, territoriesStatus, onSubmit: submitLocation, onCancel: () => setMode('') }} />}
         </> : <>
           <div className="agent-request-status"><strong>Location details saved once</strong><span>A TC can request one administrator-reviewed relocation to any district assigned to their account. A transfer is for a district assigned to another TC.</span></div>
-          {tcMoveUsed ? <div className="agent-request-status"><strong>The TC move allowance has been used</strong><span>Further transfers or in-territory relocations must be handled by an administrator.</span></div> : <>
+          {tcMoveUsed ? <>
+            <div className="agent-request-status"><strong>The TC move allowance has been used</strong><span>Further transfers are closed. You can request an in-territory relocation for administrator review.</span></div>
+            {mode !== 'REQUEST' && <button type="button" className="agent-transfer-toggle" onClick={() => openLocationForm('REQUEST')}><MapPin size={15} />Relocate within my territory</button>}
+            {mode === 'REQUEST' && <LocationForm {...{ mode, agent, districts, territoryId, setTerritoryId, sectors, cells, villages, sectorId, setSectorId, cellId, setCellId, villageId, setVillageId, venue, setVenue, reason, setReason, saving, error, territoriesStatus, onSubmit: submitLocation, onCancel: () => setMode('') }} />}
+          </> : <>
             {mode !== 'REQUEST' && <button type="button" className="agent-transfer-toggle" onClick={() => openLocationForm('REQUEST')}><MapPin size={15} />Relocate within my territory</button>}
             {mode === 'REQUEST' && <LocationForm {...{ mode, agent, districts, territoryId, setTerritoryId, sectors, cells, villages, sectorId, setSectorId, cellId, setCellId, villageId, setVillageId, venue, setVenue, reason, setReason, saving, error, territoriesStatus, onSubmit: submitLocation, onCancel: () => setMode('') }} />}
           </>}

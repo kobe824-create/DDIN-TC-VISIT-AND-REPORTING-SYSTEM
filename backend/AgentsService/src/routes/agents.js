@@ -2108,19 +2108,13 @@ router.post('/:id/relocation-requests', authenticateToken, requireTerritoryAcces
       }
       const [pendingRequest, pendingTransfer] = await Promise.all([
         tx.agentRelocationRequest.findFirst({ where: { agentId: agent.id, status: 'PENDING' }, select: { id: true } }),
-        tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: { in: ['PENDING', 'ON_HOLD'] } }, select: { id: true } }),
+        // An accepted transfer belongs to the receiving TC and can still need
+        // an administrator-reviewed in-territory relocation before its first
+        // GPS visit. Only an unaccepted transfer blocks a relocation request.
+        tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: { in: ['PENDING', 'ON_HOLD'] }, acceptedAt: null }, select: { id: true } }),
       ]);
       if (pendingRequest || pendingTransfer) {
         const conflict = new Error(pendingRequest ? 'This agent already has a relocation request awaiting admin review.' : 'Resolve the pending territory transfer before requesting a relocation.');
-        conflict.statusCode = 409;
-        throw conflict;
-      }
-      const [previousTcRelocation, previousTcTransfer] = await Promise.all([
-        tx.agentRelocationRequest.findFirst({ where: { agentId: agent.id, status: 'APPROVED' }, select: { id: true } }),
-        tx.agentTransfer.findFirst({ where: { agentId: agent.id, status: 'COMPLETED', adminRoutedAt: null }, select: { id: true } }),
-      ]);
-      if (previousTcRelocation || previousTcTransfer) {
-        const conflict = new Error('This agent has already had a TC move. Ask an administrator to handle any further transfer or relocation.');
         conflict.statusCode = 409;
         throw conflict;
       }
