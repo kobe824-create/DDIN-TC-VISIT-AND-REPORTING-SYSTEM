@@ -1943,15 +1943,19 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       progressEventsByAgentId.set(agentId, events);
     };
     for (const transfer of progressTransfers) {
-      if (transfer.acceptedAt && transfer.recipientTcId) {
-        addProgressEvent(transfer.agentId, {
-          ...transfer, requestedByTcId: transfer.recipientTcId, kind: 'TRANSFER', successful: false, pending: true,
-          requestedAt: transfer.acceptedAt,
-        });
-      } else addProgressEvent(transfer.agentId, {
+      // Keep the original transfer event (including COMPLETED status) just as the
+      // TC tracker does. An accepted transfer is an additional pending-location
+      // event for its recipient, not a replacement for the transfer's true status.
+      addProgressEvent(transfer.agentId, {
         ...transfer, kind: 'TRANSFER', successful: transfer.status === 'COMPLETED',
         pending: ['PENDING', 'ON_HOLD'].includes(transfer.status),
       });
+      if (transfer.acceptedAt && transfer.recipientTcId && ['PENDING', 'COMPLETED'].includes(transfer.status)) {
+        addProgressEvent(transfer.agentId, {
+          kind: 'TRANSFER', requestedByTcId: transfer.recipientTcId, requestedAt: transfer.acceptedAt,
+          successful: false, pending: true,
+        });
+      }
     }
     for (const relocation of progressRelocations) addProgressEvent(relocation.agentId, {
       ...relocation, kind: 'RELOCATION', successful: relocation.status === 'APPROVED',
@@ -1995,7 +1999,10 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
     const transferRows = filteredRows.filter((event) => event.kind === 'TRANSFER');
     const tcRelocationRows = filteredRows.filter((event) => event.kind === 'RELOCATION');
     const relocationRequestCount = tcRelocationRows.filter((event) => event.recordType === 'REQUEST').length;
-    const venueAssignmentCount = tcRelocationRows.filter((event) => event.changeType === 'VENUE_ASSIGNMENT').length;
+    // Request rows can themselves be venue-only relocations. Count them in the
+    // request bucket; this bucket is only for separate saved-location audit rows,
+    // so the two displayed breakdown numbers add up to the total relocation rows.
+    const venueAssignmentCount = tcRelocationRows.filter((event) => event.recordType === 'AUDIT' && event.changeType === 'VENUE_ASSIGNMENT').length;
     const adminRelocationRows = filteredRows.filter((event) => event.kind === 'ADMIN_RELOCATION');
     const transferRequests = transferRows.length;
     const transfersCompleted = transferRows.filter((event) => event.status === 'COMPLETED').length;
