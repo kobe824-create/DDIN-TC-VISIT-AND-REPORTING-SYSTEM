@@ -1,0 +1,72 @@
+{
+  "district": "Nyamagabe",
+  "sector": "Kibilizi",
+  "cells": [
+    {
+      "name": "Bugarama",
+      "code": "2050701",
+      "villages": [
+        { "name": "Kabarera", "code": "205070101" },
+        { "name": "Kamina", "code": "205070102" },
+        { "name": "Karandura", "code": "205070103" },
+        { "name": "Kivumu", "code": "205070104" },
+        { "name": "Nyabusozi", "code": "205070106" }
+      ]
+    },
+    {
+      "name": "Bugarura",
+      "code": "2050702",
+      "villages": [
+        { "name": "Kasebuturanyi", "code": "205070201" },
+        { "name": "Kirwa", "code": "205070202" },
+        { "name": "Muyange", "code": "205070203" },
+        { "name": "Nyakibyeyi", "code": "205070204" }
+      ]
+    },
+    {
+      "name": "Gashiha",
+      "code": "2050703",
+      "villages": [
+        { "name": "Gasharu", "code": "205070301" },
+        { "name": "Muduha", "code": "205070302" },
+        { "name": "Muganza", "code": "205070303" },
+        { "name": "Nyabubare", "code": "205070304" },
+        { "name": "Rukamiro", "code": "205070305" }
+      ]
+    },
+    {
+      "name": "Karambo",
+      "code": "2050704",
+      "villages": [
+        { "name": "Gisoro", "code": "205070401" },
+        { "name": "Gitwa", "code": "205070402" },
+        { "name": "Kavumu", "code": "205070403" },
+        { "name": "Nyamirama", "code": "205070404" },
+        { "name": "Nyirakiraro", "code": "205070405" }
+      ]
+    },
+    {
+      "name": "Ruhunga",
+      "code": "2050705",
+      "villages": [
+        { "name": "Cyamashya", "code": "205070501" },
+        { "name": "Kabuga", "code": "205070503" },
+        { "name": "Munombe", "code": "205070504" },
+        { "name": "Nyagishubi", "code": "205070505" },
+        { "name": "Ruhurura", "code": "205070506" }
+      ]
+    },
+    {
+      "name": "Uwindekezi",
+      "code": "2050706",
+      "villages": [
+        { "name": "Birembo", "code": "205070601" },
+        { "name": "Gatovu", "code": "205070602" },
+        { "name": "Karumbi", "code": "205070603" },
+        { "name": "Kigarama", "code": "205070604" },
+        { "name": "Mugote", "code": "205070605" },
+        { "name": "Uwamataba", "code": "205070606" }
+      ]
+    }
+  ]
+}

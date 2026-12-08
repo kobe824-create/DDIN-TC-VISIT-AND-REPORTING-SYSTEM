@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 COPY prisma ./prisma
 COPY shared ./shared
 COPY scripts ./scripts
+COPY data ./data
 RUN npm ci --omit=dev
 RUN npx prisma generate
 

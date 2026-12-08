@@ -2004,6 +2004,9 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
     // so the two displayed breakdown numbers add up to the total relocation rows.
     const venueAssignmentCount = tcRelocationRows.filter((event) => event.recordType === 'AUDIT' && event.changeType === 'VENUE_ASSIGNMENT').length;
     const adminRelocationRows = filteredRows.filter((event) => event.kind === 'ADMIN_RELOCATION');
+    const uniqueAgentCount = (events) => new Set(events
+      .map((event) => String(event.agentId || event.agentNumber || '').trim().toLocaleLowerCase())
+      .filter(Boolean)).size;
     const transferRequests = transferRows.length;
     const transfersCompleted = transferRows.filter((event) => event.status === 'COMPLETED').length;
     const transfersAccepted = transfersCompleted + transferRows.filter((event) => event.status === 'ACCEPTED_GPS_PENDING').length;
@@ -2021,6 +2024,7 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       meta: { total: filteredRows.length, page, limit, pages: requestedPageCount },
       summary: {
         transferRequests,
+        transferAgents: uniqueAgentCount(transferRows),
         transfersAccepted,
         transfersCompleted,
         transfersAwaitingReview,
@@ -2028,6 +2032,7 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
         transferCompletionRate: transfersAccepted ? Number((transfersCompleted / transfersAccepted * 100).toFixed(1)) : 0,
         relocationRequests: relocationRequestCount,
         relocationsIncludingVenueAssignments: tcRelocationRows.length,
+        tcRelocationAgents: uniqueAgentCount(tcRelocationRows),
         venueAssignments: venueAssignmentCount,
         relocationsApproved,
         relocationsRejected,
@@ -2035,8 +2040,10 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
         relocationApprovalRate: reviewedRelocations.length ? Number((relocationsApproved / reviewedRelocations.length * 100).toFixed(1)) : 0,
         tcRelocations: tcRelocationRows.length,
         adminRelocations: adminRelocationRows.length,
+        adminRelocationAgents: uniqueAgentCount(adminRelocationRows),
         totalRelocations: tcRelocationRows.length + adminRelocationRows.length,
         totalMovements: filteredRows.length,
+        uniqueMovementAgents: uniqueAgentCount(filteredRows),
       },
       progress: progressByTc,
       events: filteredRows.slice((page - 1) * limit, page * limit),

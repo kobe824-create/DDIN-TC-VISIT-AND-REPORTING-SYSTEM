@@ -17,6 +17,8 @@
     "reset:demo": "node AuthService/src/resetDemoAccounts.js",
     "reconcile:rwanda-territories:preview": "node scripts/reconcile-rwanda-district-sectors.js",
     "reconcile:rwanda-territories": "node scripts/reconcile-rwanda-district-sectors.js --apply",
+    "ensure:kibilizi-territory:preview": "node scripts/ensure-kibilizi-territory.js",
+    "ensure:kibilizi-territory": "node scripts/ensure-kibilizi-territory.js --apply",
     "import:rwanda-territories:preview": "node scripts/import-rwanda-territories.js",
     "import:rwanda-territories": "node scripts/import-rwanda-territories.js --apply"
   }

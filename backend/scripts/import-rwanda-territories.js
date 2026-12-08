@@ -27,7 +27,6 @@ const sourceSectorCorrections = new Map([
   ['burera|rusarabuye', 'RUSARABUGE'],
   ['kamonyi|rugarika', 'RUGALIKA'],
   ['kayonza|mwili', 'MWIRI'],
-  ['nyamagabe|kibilizi', 'KIBIRIZI'],
   ['rwamagana|gishali', 'GISHARI'],
 ]);
 for (const district of catalog.districts) {
@@ -42,7 +41,7 @@ for (const district of catalog.districts) {
 const apply = process.argv.includes('--apply');
 const fakeNames = new Set(['jermaine cole', 'jane champion', 'john tc']);
 const sectorAliases = new Map([
-  [normalize('Nyamagabe:Kibirizi'), ['Kibilizi']],
+  [normalize('Nyamagabe:Kibilizi'), ['Kibirizi']],
   [normalize('Burera:Rugendabari'), ['Rugengabali', 'Rugengabari', 'Rugendabar']],
   [normalize('Burera:Rusarabuge'), ['Rusarabuye']],
   [normalize('Kamonyi:Rugalika'), ['Rugarika']],
