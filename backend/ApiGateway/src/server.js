@@ -15,10 +15,17 @@ const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://localhost:3001'
 const AGENTS_SERVICE_URL = process.env.AGENTS_SERVICE_URL || 'http://localhost:3002';
 const VISITS_SERVICE_URL = process.env.VISITS_SERVICE_URL || 'http://localhost:3003';
 const REPORTS_SERVICE_URL = process.env.REPORTS_SERVICE_URL || 'http://localhost:3004';
-const frontendOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+const normalizeOrigin = (value) => {
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return null;
+  }
+};
+const frontendOrigins = new Set([
+  ...(process.env.FRONTEND_URL || 'http://localhost:5173,http://localhost:8080').split(','),
+  'https://visit.moolacore.com',
+].map(normalizeOrigin).filter(Boolean));
 const services = {
   auth: AUTH_SERVICE_URL,
   agents: AGENTS_SERVICE_URL,
@@ -28,7 +35,7 @@ const services = {
 
 // CORS - allow frontend
 app.use(cors({
-  origin: (origin, callback) => callback(null, origin && frontendOrigins.includes(origin) ? origin : false),
+  origin: (origin, callback) => callback(null, origin && frontendOrigins.has(normalizeOrigin(origin)) ? origin : false),
   credentials: true
 }));
 
