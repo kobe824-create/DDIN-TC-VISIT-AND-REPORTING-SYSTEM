@@ -40,9 +40,8 @@ function phoneFingerprint(value) {
   return crypto.createHash('sha256').update(String(value || '').replace(/\D/g, '')).digest('hex');
 }
 
-function validatedPhone(value, { optional = false } = {}) {
+function validatedPhone(value) {
   const phone = String(value ?? '').trim();
-  if (!phone && optional) return { value: null };
   const digits = phone.replace(/\D/g, '');
   if (!phone || digits.length < 7 || digits.length > 15) return { error: 'Enter a phone number containing 7 to 15 digits.' };
   return { value: phone };
@@ -2356,7 +2355,7 @@ router.patch('/:id/contact-details', authenticateToken, requireTerritoryAccess, 
     data.phoneNumber = phone.value;
   }
   if (Object.prototype.hasOwnProperty.call(req.body, 'nextOfKinPhone')) {
-    const phone = validatedPhone(req.body.nextOfKinPhone, { optional: true });
+    const phone = validatedPhone(req.body.nextOfKinPhone);
     if (phone.error) return res.status(400).json({ error: `Next-of-kin phone: ${phone.error}` });
     data.nextOfKinPhoneEncrypted = encryptPii(phone.value);
   }
