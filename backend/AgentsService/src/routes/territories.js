@@ -103,7 +103,7 @@ router.post('/assignments', authenticateToken, requireRole('ADMIN', 'MANAGER'), 
   }
 });
 
-router.get('/assignments/all', authenticateToken, async (req, res) => {
+router.get('/assignments/all', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (req, res) => {
   const { tcId } = req.query;
   const where = { isActive: true };
   if (tcId) where.tcId = tcId;

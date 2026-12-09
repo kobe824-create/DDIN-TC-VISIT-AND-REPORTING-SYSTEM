@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Building2, Clock3, Edit3, IdCard, MapPin, Phone, Play, RotateCw, UsersRound } from 'lucide-react';
+import { Building2, Clock3, Edit3, IdCard, MapPin, Phone, Play, RotateCw, Save, UsersRound, X } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import api from '../api';
 import PageHeader from '../components/PageHeader';
 import AgentActions from '../components/AgentActions';
+import FormField from '../components/FormField';
 import { ErrorState, ListPagination, LoadingState, StatusBadge } from '../components';
 
 const dateTime = (value) => value ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
@@ -28,6 +29,12 @@ export default function AgentDetail() {
   const [loading, setLoading] = useState(true);
   const [tabLoading, setTabLoading] = useState(false);
   const [error, setError] = useState('');
+  const [contactEditorOpen, setContactEditorOpen] = useState(false);
+  const [contactLoading, setContactLoading] = useState(false);
+  const [contactSaving, setContactSaving] = useState(false);
+  const [contactError, setContactError] = useState('');
+  const [contactSuccess, setContactSuccess] = useState('');
+  const [contactDraft, setContactDraft] = useState({ phoneNumber: '', nextOfKinPhone: '' });
 
   const loadAgent = useCallback(async () => {
     setLoading(true);
@@ -75,6 +82,35 @@ export default function AgentDetail() {
     if (locationPage > lastPage) setLocationPage(lastPage);
   }, [locationPage, locationPages]);
 
+  const openContactEditor = async () => {
+    setContactLoading(true);
+    setContactError('');
+    setContactSuccess('');
+    try {
+      const { data } = await api.get(`/api/v1/agents/${id}/contact-details`);
+      setContactDraft({ phoneNumber: data.phoneNumber || '', nextOfKinPhone: data.nextOfKinPhone || '' });
+      setContactEditorOpen(true);
+    } catch (err) {
+      setContactError(err.response?.data?.error || 'Could not load the agent’s phone numbers.');
+    } finally { setContactLoading(false); }
+  };
+
+  const saveContactDetails = async (event) => {
+    event.preventDefault();
+    setContactSaving(true);
+    setContactError('');
+    setContactSuccess('');
+    try {
+      const { data } = await api.patch(`/api/v1/agents/${id}/contact-details`, contactDraft);
+      setAgent((current) => ({ ...current, phoneNumber: data.phoneNumber || '' }));
+      setContactDraft({ phoneNumber: data.phoneNumber || '', nextOfKinPhone: data.nextOfKinPhone || '' });
+      setContactSuccess('Phone numbers saved.');
+      setContactEditorOpen(false);
+    } catch (err) {
+      setContactError(err.response?.data?.error || 'Could not save these phone numbers.');
+    } finally { setContactSaving(false); }
+  };
+
   if (loading) return <LoadingState type="detail" />;
   if (error && !agent) return <ErrorState message={error} onRetry={loadAgent} />;
   if (!agent) return null;
@@ -86,8 +122,10 @@ export default function AgentDetail() {
   return <div className="agent-detail-page page">
     <PageHeader title={agent.name} subtitle={`${agent.agentId} · ${agent.venue || agent.businessName || 'Venue not recorded'}`} breadcrumbs={[{ label: 'Agents', href: '/agents' }, { label: agent.name }]} actions={<div className="flex gap-2">{canEdit && <button className="btn btn-secondary" onClick={() => navigate(`/agents/${id}/edit`)}><Edit3 size={15} />Edit agent</button>}{canVisit && <button className="btn btn-primary" onClick={() => navigate(`/visits/new?agentId=${id}`)}><Play size={15} />Start visit</button>}</div>} />
     {error && <div className="alert alert-warning" role="status">{error}</div>}
+    {contactError && !contactEditorOpen && <div className="alert alert-error" role="alert">{contactError}</div>}
+    {contactSuccess && <div className="alert alert-success" role="status">{contactSuccess}</div>}
     <section className="agent-profile-grid">
-      <article className="surface-card agent-profile-card"><div className="agent-identity"><span className="agent-profile-avatar">{(agent.name || 'A').slice(0, 1).toUpperCase()}</span><div><span className="section-kicker">AGENT PROFILE</span><h2>{agent.name}</h2><p>{agent.agentId}</p></div><StatusBadge status={agent.status} /></div><div className="agent-contact-grid"><div><span><Phone size={14} />Phone</span><strong>{agent.phoneNumber ? <a className="agent-phone-link" href={`tel:${agent.phoneNumber.replace(/[^\d+]/g, '')}`}>{agent.phoneNumber}</a> : 'Not provided'}</strong></div><div><span><Building2 size={14} />Business</span><strong>{agent.businessName || 'Independent agent'}</strong></div><div><span><MapPin size={14} />Venue</span><strong>{agent.venue || 'Not provided'}</strong></div><div><span><MapPin size={14} />Address</span><strong>{agent.address || 'Not provided'}</strong></div><div><span><RotateCw size={14} />Champion</span><strong>{championName}</strong></div></div></article>
+      <article className="surface-card agent-profile-card"><div className="agent-identity"><span className="agent-profile-avatar">{(agent.name || 'A').slice(0, 1).toUpperCase()}</span><div><span className="section-kicker">AGENT PROFILE</span><h2>{agent.name}</h2><p>{agent.agentId}</p></div><StatusBadge status={agent.status} /></div><div className="agent-contact-grid"><div><span><Phone size={14} />Phone</span><strong>{agent.phoneNumber ? <a className="agent-phone-link" href={`tel:${agent.phoneNumber.replace(/[^\d+]/g, '')}`}>{agent.phoneNumber}</a> : 'Not provided'}</strong></div><div><span><Building2 size={14} />Business</span><strong>{agent.businessName || 'Independent agent'}</strong></div><div><span><MapPin size={14} />Venue</span><strong>{agent.venue || 'Not provided'}</strong></div><div><span><MapPin size={14} />Address</span><strong>{agent.address || 'Not provided'}</strong></div><div><span><RotateCw size={14} />Champion</span><strong>{championName}</strong></div></div>{canVisit && <div className="agent-contact-edit-row"><p>Keep the agent and next-of-kin contact numbers up to date.</p><button type="button" className="btn btn-secondary" onClick={openContactEditor} disabled={contactLoading}>{contactLoading ? 'Loading…' : <><Edit3 size={15} />Edit phone numbers</>}</button></div>}{canVisit && contactEditorOpen && <form className="agent-contact-editor" onSubmit={saveContactDetails}><div className="detail-panel-heading"><div><h3>Agent phone numbers</h3><p>You can update only these two phone numbers.</p></div><button type="button" className="icon-button" aria-label="Close phone editor" onClick={() => setContactEditorOpen(false)}><X size={17} /></button></div><div className="form-grid-two"><FormField.Input type="tel" label="Agent phone number" value={contactDraft.phoneNumber} onChange={(event) => setContactDraft((current) => ({ ...current, phoneNumber: event.target.value }))} required autoComplete="tel" hint="Enter 7 to 15 digits, including the country code when available." /><FormField.Input type="tel" label="Next-of-kin phone number" value={contactDraft.nextOfKinPhone} onChange={(event) => setContactDraft((current) => ({ ...current, nextOfKinPhone: event.target.value }))} autoComplete="tel" hint="Optional. Leave blank if no number is available." /></div>{contactError && <div className="alert alert-error" role="alert">{contactError}</div>}<div className="form-submit-row"><button type="button" className="btn btn-secondary" onClick={() => setContactEditorOpen(false)}>Cancel</button><button type="submit" className="btn btn-primary" disabled={contactSaving}><Save size={15} />{contactSaving ? 'Saving…' : 'Save phone numbers'}</button></div></form>}</article>
       <article className="surface-card agent-location-card"><div className="detail-panel-heading"><span className="detail-icon gps-icon"><MapPin size={17} /></span><div><h3>Registered location</h3><p>{agent.territory?.name || 'District unavailable'}{agent.sector?.name ? ` · ${agent.sector.name}` : ''}</p></div></div><div className="agent-coordinate">{agent.registeredLatitude == null || agent.registeredLongitude == null ? 'Not captured yet' : <>{Number(agent.registeredLatitude).toFixed(6)}<span>,</span> {Number(agent.registeredLongitude).toFixed(6)}</>}</div><div className="agent-location-footer"><StatusBadge status={agent.locationVerified ? 'verified' : 'low_accuracy'} /><span>{agent.gpsAccuracy ? `±${Math.round(agent.gpsAccuracy)} m accuracy` : 'Accuracy not recorded'}</span></div></article>
       {role === 'ADMIN' && agent.personalDetails && <article className="surface-card agent-profile-card"><div className="detail-panel-heading"><span className="detail-icon report-icon"><IdCard size={17} /></span><div><h3>Personal details</h3><p>Visible to administrators only</p></div></div><div className="agent-contact-grid"><div><span><IdCard size={14} />National ID</span><strong>{agent.personalDetails.nationalId || 'Not provided'}</strong></div><div><span><UsersRound size={14} />Next of kin</span><strong>{agent.personalDetails.nextOfKinName || 'Not provided'}</strong></div><div><span><Phone size={14} />Next-of-kin phone</span><strong>{agent.personalDetails.nextOfKinPhone || 'Not provided'}</strong></div></div></article>}
     </section>

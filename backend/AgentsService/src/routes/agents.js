@@ -40,6 +40,25 @@ function phoneFingerprint(value) {
   return crypto.createHash('sha256').update(String(value || '').replace(/\D/g, '')).digest('hex');
 }
 
+function validatedPhone(value, { optional = false } = {}) {
+  const phone = String(value ?? '').trim();
+  if (!phone && optional) return { value: null };
+  const digits = phone.replace(/\D/g, '');
+  if (!phone || digits.length < 7 || digits.length > 15) return { error: 'Enter a phone number containing 7 to 15 digits.' };
+  return { value: phone };
+}
+
+async function tcCanAccessAgentContact(client, user, agent) {
+  if (user.role !== 'TC') return true;
+  const territoryIds = user.assignedTerritories || [];
+  if (territoryIds.includes(agent.territoryId)) return true;
+  const pendingTransfer = await client.agentTransfer.findFirst({
+    where: { agentId: agent.id, recipientTcId: user.id, status: 'PENDING' },
+    select: { id: true },
+  });
+  return Boolean(pendingTransfer);
+}
+
 function parseSystemConfigJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
@@ -2305,6 +2324,84 @@ router.post('/:id/location/capture', authenticateToken, requireTerritoryAccess, 
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
     if (error.message?.startsWith('Choose an active')) return res.status(400).json({ error: error.message });
     res.status(500).json({ error: 'Could not save the agent location.' });
+  }
+});
+
+router.get('/:id/contact-details', authenticateToken, requireTerritoryAccess, requireRole('ADMIN', 'TC'), async (req, res) => {
+  try {
+    const agent = await prisma.agent.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, territoryId: true, phoneNumber: true, nextOfKinPhoneEncrypted: true },
+    });
+    if (!agent) return res.status(404).json({ error: 'Agent not found.' });
+    if (!(await tcCanAccessAgentContact(prisma, req.user, agent))) return res.status(403).json({ error: 'Access denied to this agent.' });
+    res.json({ phoneNumber: agent.phoneNumber || '', nextOfKinPhone: decryptPii(agent.nextOfKinPhoneEncrypted) || '' });
+  } catch (error) {
+    console.error('Get agent contact details failed:', error.code || error.name);
+    if (isDatabaseSchemaError(error)) return res.status(503).json({ error: databaseMigrationMessage });
+    res.status(500).json({ error: 'Could not load this agent’s phone numbers.' });
+  }
+});
+
+router.patch('/:id/contact-details', authenticateToken, requireTerritoryAccess, requireRole('ADMIN', 'TC'), async (req, res) => {
+  const allowedFields = new Set(['phoneNumber', 'nextOfKinPhone']);
+  const fields = Object.keys(req.body || {});
+  if (!fields.length || fields.some((field) => !allowedFields.has(field))) {
+    return res.status(400).json({ error: 'Only the agent’s phone number and next-of-kin phone number can be updated here.' });
+  }
+  const data = {};
+  if (Object.prototype.hasOwnProperty.call(req.body, 'phoneNumber')) {
+    const phone = validatedPhone(req.body.phoneNumber);
+    if (phone.error) return res.status(400).json({ error: `Agent phone: ${phone.error}` });
+    data.phoneNumber = phone.value;
+  }
+  if (Object.prototype.hasOwnProperty.call(req.body, 'nextOfKinPhone')) {
+    const phone = validatedPhone(req.body.nextOfKinPhone, { optional: true });
+    if (phone.error) return res.status(400).json({ error: `Next-of-kin phone: ${phone.error}` });
+    data.nextOfKinPhoneEncrypted = encryptPii(phone.value);
+  }
+
+  try {
+    const contact = await prisma.$transaction(async (tx) => {
+      await advisoryTransactionLock(tx, req.params.id, 'AGENT_MOVE');
+      const existing = await tx.agent.findUnique({
+        where: { id: req.params.id },
+        select: { id: true, territoryId: true, phoneNumber: true, nextOfKinPhoneEncrypted: true },
+      });
+      if (!existing) {
+        const missing = new Error('Agent not found.');
+        missing.statusCode = 404;
+        throw missing;
+      }
+      if (!(await tcCanAccessAgentContact(tx, req.user, existing))) {
+        const denied = new Error('Access denied to this agent.');
+        denied.statusCode = 403;
+        throw denied;
+      }
+      const updatedCount = await tx.agent.updateMany({
+        where: { id: existing.id, territoryId: existing.territoryId },
+        data,
+      });
+      if (!updatedCount.count) {
+        const conflict = new Error('The agent record changed. Reload it and try again.');
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+      return tx.agent.findUnique({
+        where: { id: existing.id },
+        select: { id: true, phoneNumber: true, nextOfKinPhoneEncrypted: true },
+      });
+    }, { maxWait: 10000, timeout: 15000 });
+
+    await logAction(req.user.id, 'UPDATE_AGENT_CONTACT_NUMBERS', 'Agent', contact.id, {
+      updatedFields: fields,
+    }, req);
+    res.json({ phoneNumber: contact.phoneNumber || '', nextOfKinPhone: decryptPii(contact.nextOfKinPhoneEncrypted) || '' });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    console.error('Update agent contact numbers failed:', error.code || error.name);
+    if (isDatabaseSchemaError(error)) return res.status(503).json({ error: databaseMigrationMessage });
+    res.status(500).json({ error: 'Could not update this agent’s phone numbers.' });
   }
 });
 

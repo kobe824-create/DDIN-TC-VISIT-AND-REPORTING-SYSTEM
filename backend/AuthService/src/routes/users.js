@@ -7,6 +7,7 @@ const prisma = require('../utils/prisma');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { logAction } = require('../utils/auditLog');
 const { encryptPii } = require('../../../shared/pii');
+const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
 const { parseTabularUpload } = require(path.join(__dirname, '..', '..', '..', 'shared', 'tabular'));
 const { canonicalDistrict, clean, findHeader, normalize, slug } = require(path.join(__dirname, '..', '..', '..', 'shared', 'import-normalization'));
 
@@ -262,17 +263,84 @@ router.post('/:id/reset-password', authenticateToken, requireRole('ADMIN'), asyn
 router.put('/:id', authenticateToken, requireRole('ADMIN'), async (req, res) => {
   try {
     const { username, email, role, firstName, lastName, phoneNumber, gender, educationLevel, nationalId, isActive } = req.body;
-    const user = await prisma.user.update({
-      where: { id: req.params.id },
-      data: {
-        username, email, role, firstName, lastName, phoneNumber, gender, educationLevel, isActive,
-        ...(nationalId ? { nationalIdEncrypted: encryptPii(nationalId) } : {}),
-      },
-      select: { id: true, username: true, role: true }
-    });
+    const hasTerritorySelection = Object.prototype.hasOwnProperty.call(req.body, 'territoryIds');
+    const territoryIds = hasTerritorySelection && Array.isArray(req.body.territoryIds)
+      ? [...new Set(req.body.territoryIds.map((value) => String(value || '').trim()).filter(Boolean))]
+      : null;
+    if (hasTerritorySelection && !Array.isArray(req.body.territoryIds)) {
+      return res.status(400).json({ error: 'Choose a valid list of assigned districts.' });
+    }
+    if (hasTerritorySelection && role && role !== 'TC' && territoryIds.length) {
+      return res.status(400).json({ error: 'Only Territory Coordinators can be assigned districts.' });
+    }
+    if (territoryIds?.length) {
+      const districts = await prisma.territory.findMany({
+        where: { id: { in: territoryIds }, type: 'DISTRICT', isActive: true },
+        select: { id: true },
+      });
+      if (districts.length !== territoryIds.length) {
+        return res.status(400).json({ error: 'Every assigned area must be an active district.' });
+      }
+    }
+
+    const user = await prisma.$transaction(async (tx) => {
+      await advisoryTransactionLock(tx, 'TC_TERRITORY_ASSIGNMENTS', req.params.id);
+      const previous = await tx.user.findUnique({ where: { id: req.params.id }, select: { id: true, role: true } });
+      if (!previous) {
+        const missing = new Error('User not found.');
+        missing.statusCode = 404;
+        throw missing;
+      }
+      const effectiveRole = role || previous.role;
+      const updated = await tx.user.update({
+        where: { id: req.params.id },
+        data: {
+          username, email, role, firstName, lastName, phoneNumber, gender, educationLevel, isActive,
+          ...(nationalId ? { nationalIdEncrypted: encryptPii(nationalId) } : {}),
+        },
+        select: { id: true, username: true, role: true }
+      });
+
+      if (hasTerritorySelection || (previous.role === 'TC' && effectiveRole !== 'TC')) {
+        const activeRows = await tx.tcTerritoryAssignment.findMany({
+          where: { tcId: req.params.id, isActive: true },
+          select: { id: true, territoryId: true },
+        });
+        const desiredIds = effectiveRole === 'TC' && hasTerritorySelection ? territoryIds : [];
+        const desired = new Set(desiredIds);
+        const endedAt = new Date();
+        const removedIds = activeRows.filter((row) => !desired.has(row.territoryId)).map((row) => row.id);
+        if (removedIds.length) {
+          await tx.tcTerritoryAssignment.updateMany({
+            where: { id: { in: removedIds } },
+            data: { isActive: false, endDate: endedAt },
+          });
+        }
+
+        if (desiredIds.length) {
+          const activeTerritories = new Set(activeRows.map((row) => row.territoryId));
+          for (const territoryId of desiredIds) {
+            if (!activeTerritories.has(territoryId)) {
+              await tx.tcTerritoryAssignment.create({
+                data: { tcId: req.params.id, territoryId, assignedById: req.user.id },
+              });
+            }
+          }
+        }
+      }
+      return updated;
+    }, { maxWait: 10000, timeout: 30000 });
     await logAction(req.user.id, 'UPDATE_USER', 'User', user.id, { username, email, role, firstName, lastName, phoneNumber, gender, educationLevel, nationalIdUpdated: Boolean(nationalId), isActive }, req);
+    if (hasTerritorySelection) {
+      const currentAssignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId: user.id, isActive: true }, select: { territoryId: true } });
+      await logAction(req.user.id, 'UPDATE_TC_TERRITORIES', 'User', user.id, {
+        assignedDistrictIds: currentAssignments.map(({ territoryId }) => territoryId),
+      }, req);
+    }
     res.json(user);
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    console.error('User update failed:', error.code || error.name);
     res.status(400).json({ error: 'Update failed' });
   }
 });

@@ -358,6 +358,13 @@ button:disabled { cursor: not-allowed; }
 .agent-contact-grid > div { display: grid; gap: 6px; }
 .agent-contact-grid span { display: flex; align-items: center; gap: 6px; color: #939d96; font-size: 9px; }
 .agent-contact-grid strong { color: #4e6055; font-size: 10px; font-weight: 600; }
+.agent-contact-edit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 13px; border-top: 1px solid #eef0ed; }
+.agent-contact-edit-row p { margin: 0; color: #829087; font-size: 9px; }
+.agent-contact-editor { display: grid; gap: 14px; margin-top: 14px; padding: 15px; border: 1px solid #e8ece7; border-radius: 9px; background: #fafbf9; }
+.agent-contact-editor .detail-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.agent-contact-editor .detail-panel-heading h3 { margin: 0 0 3px; color: #35483c; font-size: 12px; }
+.agent-contact-editor .detail-panel-heading p { margin: 0; color: #8c978f; font-size: 9px; }
+.agent-contact-editor .form-submit-row { padding-bottom: 0; }
 .agent-coordinate { margin: 23px 0 14px; color: #374d40; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; font-weight: 600; letter-spacing: -.03em; }
 .agent-coordinate span { padding: 0 3px; color: #a0aaa2; }
 .agent-location-footer { display: flex; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid #eef0ed; }
@@ -425,6 +432,7 @@ button:disabled { cursor: not-allowed; }
   .gps-capture-row { align-items: stretch; flex-direction: column; }
   .capture-location-button { align-self: flex-start; }
   .agent-contact-grid { gap: 13px 8px; }
+  .agent-contact-edit-row { align-items: stretch; flex-direction: column; }
   .agent-tabs { gap: 15px; padding: 0 13px; }
   .location-history-row { align-items: flex-start; }
   .location-history-row time { max-width: 96px; text-align: right; }
@@ -561,8 +569,13 @@ button:disabled { cursor: not-allowed; }
 .user-form-card .form-section-heading { margin-bottom: 20px; }
 .user-assignment-panel { margin-top: 18px; padding: 14px; border: 1px solid #e8ece7; border-radius: 10px; background: #fafbf9; }
 .user-assignment-panel > div:first-child { display: grid; gap: 4px; }
+.user-assignment-panel > .user-assignment-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.user-assignment-heading > div:first-child { display: grid; gap: 4px; }
+.user-assignment-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.user-assignment-actions .btn { min-height: 30px; padding: 5px 9px; font-size: 9px; }
 .user-assignment-panel strong { color: #4e5f54; font-size: 10px; }
 .user-assignment-panel small { color: #9aa49d; font-size: 8px; }
+.user-assignment-panel .user-assignment-count { display: block; margin-top: 9px; }
 .territory-choice-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin-top: 11px; }
 .territory-choice-grid label { display: flex; align-items: center; gap: 7px; padding: 9px; border: 1px solid #e7ebe6; border-radius: 8px; color: #526257; background: #fff; font-size: 9px; }
 .territory-choice-grid input { accent-color: #d96e42; }
