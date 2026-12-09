@@ -2350,6 +2350,7 @@ router.put('/:id', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (re
   try {
     const {
       registeredLatitude, registeredLongitude, gpsAccuracy, locationVerified,
+      reason: relocationReason,
       nationalId, nextOfKinName, nextOfKinPhone,
       nationalIdEncrypted, nextOfKinNameEncrypted, nextOfKinPhoneEncrypted,
       ...profileFields
@@ -2418,6 +2419,7 @@ router.put('/:id', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (re
       fromSectorId: existing.sectorId, toSectorId: agent.sectorId,
       fromCellId: existing.cellId, toCellId: agent.cellId,
       fromVillageId: existing.villageId, toVillageId: agent.villageId,
+      reason: String(relocationReason || '').trim().slice(0, 500),
     }, req);
     res.json(agent);
   } catch (error) {
