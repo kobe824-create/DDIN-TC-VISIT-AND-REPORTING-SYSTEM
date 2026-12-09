@@ -1,0 +1,24 @@
+{
+  "district": "Kamonyi",
+  "sector": "Rugarika",
+  "sectorAliases": ["Rugalika"],
+  "cells": [
+    {
+      "name": "Kipse",
+      "code": "KIPSE",
+      "villages": [
+        { "name": "Kirega", "code": "KIREGA" }
+      ]
+    },
+    {
+      "name": "Shell",
+      "code": "SHELL",
+      "villages": [
+        { "name": "Gatare", "code": "GATARE" },
+        { "name": "Kagangayire", "code": "KAGANGAYIRE" },
+        { "name": "Karehe", "code": "KAREHE" },
+        { "name": "Ntebe", "code": "NTEBE" }
+      ]
+    }
+  ]
+}

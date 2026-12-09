@@ -19,6 +19,8 @@
     "reconcile:rwanda-territories": "node scripts/reconcile-rwanda-district-sectors.js --apply",
     "ensure:kibilizi-territory:preview": "node scripts/ensure-kibilizi-territory.js",
     "ensure:kibilizi-territory": "node scripts/ensure-kibilizi-territory.js --apply",
+    "ensure:rugarika-hierarchy:preview": "node scripts/ensure-rugarika-hierarchy.js",
+    "ensure:rugarika-hierarchy": "node scripts/ensure-rugarika-hierarchy.js --apply",
     "import:rwanda-territories:preview": "node scripts/import-rwanda-territories.js",
     "import:rwanda-territories": "node scripts/import-rwanda-territories.js --apply"
   }
