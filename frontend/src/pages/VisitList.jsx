@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Download, MapPin, Plus, Search, SlidersHorizontal } from 'lucide-react';
+import { MapPin, Plus, Search, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import api from '../api';
 import PageHeader from '../components/PageHeader';
 import { ErrorState, ListPagination, LoadingState, StatusBadge } from '../components';
 import { getVisitDrafts } from '../offline/store';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
+import ListExportActions from '../components/ListExportActions';
+import { fetchAllPagedRows } from '../utils/list-export';
 
 const nameOf = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(' ') || person?.username || '—';
 const dateOf = (value) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : '—';
@@ -26,10 +28,8 @@ function IremboVisitList({ network = 'IREMBO' }) {
   const [status, setStatus] = useState(searchParams.get('status') || '');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [exporting, setExporting] = useState(false);
   const [showingDeviceVisits, setShowingDeviceVisits] = useState(false);
   const canCreate = user?.role?.toUpperCase() === 'TC';
-  const canExport = ['ADMIN', 'MANAGER'].includes(user?.role?.toUpperCase());
   const isMoolaPlus = network === MOOLA_PLUS_NETWORK;
 
   const loadVisits = useCallback(async () => {
@@ -83,22 +83,21 @@ function IremboVisitList({ network = 'IREMBO' }) {
     if (page > lastPage) setPage(lastPage);
   }, [page, pages]);
 
-  const exportCsv = async () => {
-    setExporting(true);
-    try {
-      const { data } = await api.get('/api/v1/reports/export', { params: { fromDate, toDate, network }, responseType: 'blob' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(data);
-      link.download = 'ddin-visits.csv';
-      link.click();
-      URL.revokeObjectURL(link.href);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Could not export this report.');
-    } finally {
-      setExporting(false);
-    }
-  };
-
+  const exportParams = { network, ...(search.trim() ? { search: search.trim() } : {}), ...(status ? { status } : {}), ...(fromDate ? { fromDate } : {}), ...(toDate ? { toDate } : {}) };
+  const visitExportColumns = [
+    { label: 'Visit reference', value: (visit) => visit.visitId },
+    { label: 'Agent', value: (visit) => visit.agent?.name || visit.externalAgentName || 'Unknown agent' },
+    { label: 'Agent ID', value: (visit) => visit.agent?.agentId || visit.externalAgentCode },
+    { label: 'Coordinator', value: (visit) => nameOf(visit.tc) },
+    { label: 'Visit status', value: (visit) => visit.visitStatus },
+    { label: 'Counts for metrics', value: (visit) => visit.countsForMetrics === false ? 'No · follow-up' : 'Yes' },
+    { label: 'GPS verification', value: (visit) => visit.locationStatus },
+    { label: 'Distance (m)', value: (visit) => Math.round(visit.distanceMeters || 0) },
+    { label: 'Check-in', value: (visit) => dateOf(visit.checkInTime || visit.visitDate) },
+  ];
+  const loadExportVisits = () => showingDeviceVisits
+    ? visits
+    : fetchAllPagedRows(api, '/api/v1/visits', exportParams, { pageSize: 100 });
   const openVisit = (visit) => navigate(visit.offlineDraft ? '/visits/new' : `/visits/${visit.id}`);
   const visitRows = visits.map((visit) => <tr key={visit.id} onClick={() => openVisit(visit)} tabIndex="0" onKeyDown={(event) => event.key === 'Enter' && openVisit(visit)}>
     <td><div className="table-person"><span className="table-avatar"><MapPin size={14} /></span><span><strong>{visit.visitId}</strong><small>{visit.agent?.agentId || visit.externalAgentCode || 'Agent'}</small></span></div></td>
@@ -110,7 +109,7 @@ function IremboVisitList({ network = 'IREMBO' }) {
   </tr>);
 
   return <div className="visit-list-page page">
-    <PageHeader title={isMoolaPlus ? 'Moola Plus visits' : 'Irembo visits'} subtitle={`Review ${isMoolaPlus ? 'Moola Plus' : 'Irembo'} field check-ins, GPS verification and submitted reports.`} actions={<div className="flex gap-2">{canExport && <button className="btn btn-secondary" onClick={exportCsv} disabled={exporting}><Download size={16} />{exporting ? 'Preparing…' : 'Export CSV'}</button>}{canCreate && <button className="btn btn-primary" onClick={() => navigate('/visits/new')}><Plus size={16} />Start a visit</button>}</div>} />
+    <PageHeader title={isMoolaPlus ? 'Moola Plus visits' : 'Irembo visits'} subtitle={`Review ${isMoolaPlus ? 'Moola Plus' : 'Irembo'} field check-ins, GPS verification and submitted reports.`} actions={<div className="page-header-actions"><ListExportActions filename={`${network.toLocaleLowerCase()}-visits`} title={`${isMoolaPlus ? 'Moola Plus' : 'Irembo'} visits`} subtitle={`${total.toLocaleString()} visits · current filters`} columns={visitExportColumns} rows={visits} loadRows={loadExportVisits} disabled={loading || Boolean(error) || !total} compact />{canCreate && <button className="btn btn-primary" onClick={() => navigate('/visits/new')}><Plus size={16} />Start a visit</button>}</div>} />
     {showingDeviceVisits && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Showing completed visits saved on this device. They will appear in the shared visit history after synchronization.</div>}
     {error && <ErrorState message={error} onRetry={() => loadVisits()} />}
     <section className="visit-filters surface-card">

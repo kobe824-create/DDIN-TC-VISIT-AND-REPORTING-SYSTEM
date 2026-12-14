@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { ErrorState, LoadingState } from './index';
+import ListExportActions from './ListExportActions';
+import { fetchAllPagedRows } from '../utils/list-export';
 
 const dimensions = [
   ['province', 'Province'], ['district', 'District'], ['sector', 'Sector'], ['cell', 'Cell'], ['village', 'Village'],
@@ -103,7 +105,6 @@ export function OverviewAgentResults({ network, status, filters, onClose }) {
   const [sortBy, setSortBy] = useState('transactions');
   const [sortDirection, setSortDirection] = useState('desc');
   const [loading, setLoading] = useState(true);
-  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
   const endpoint = network === 'MOOLA_PLUS' ? '/api/v1/reports/moola-plus/agents' : '/api/v1/reports/irembo/agents';
   useEffect(() => setPage(1), [status, network, filters.province, filters.district, filters.sector, filters.cell, filters.village, filters.fromDate, filters.toDate]);
@@ -120,26 +121,19 @@ export function OverviewAgentResults({ network, status, filters, onClose }) {
     return () => controller.abort();
   }, [endpoint, page, status, filters, sortBy, sortDirection]);
 
-  const downloadResults = async () => {
-    setDownloading(true);
-    setError('');
-    try {
-      const { data } = await api.get(endpoint, { params: { ...filters, ...(status ? { status } : {}), sortBy, sortDirection, download: 'csv' }, responseType: 'blob' });
-      const url = URL.createObjectURL(data);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${network.toLocaleLowerCase()}-${String(status || 'agents').toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      setError('Could not download the agents for these filters.');
-    } finally { setDownloading(false); }
-  };
+  const exportParams = { ...filters, ...(status ? { status } : {}), sortBy, sortDirection };
+  const exportColumns = [
+    { label: 'Agent', value: (agent) => agent.name || agent.loginName || 'Agent' },
+    { label: 'Agent ID', value: (agent) => agent.loginName || agent.agentId },
+    { label: 'Activity', value: (agent) => agent.activityStatus },
+    { label: 'Transactions', value: (agent) => agent.transactionCount ?? agent.reportedDepositCount },
+    { label: 'Province', value: (agent) => agent.province }, { label: 'District', value: (agent) => agent.district },
+    { label: 'Sector', value: (agent) => agent.sector }, { label: 'Cell', value: (agent) => agent.cell },
+    { label: 'Village', value: (agent) => agent.village },
+  ];
 
   return <section className="surface-card overview-agent-results">
-    <div className="overview-results-heading"><div><h3>{number(total)} matching agents</h3><p>{status ? `${status} agents` : 'Agents'} · filtered by the selected territory and time frame.</p></div><div className="overview-results-tools"><label>Sort by<select className="input" value={sortBy} onChange={(event) => { setSortBy(event.target.value); setPage(1); }}><option value="transactions">Transactions</option><option value="name">Name</option><option value="activity">Activity status</option><option value="registrationDate">Registration date</option></select></label><label>Order<select className="input" value={sortDirection} onChange={(event) => { setSortDirection(event.target.value); setPage(1); }}><option value="desc">Descending</option><option value="asc">Ascending</option></select></label><button className="btn btn-secondary btn-sm" type="button" onClick={downloadResults} disabled={downloading || loading || !total}><Download size={15} />{downloading ? 'Preparing…' : 'Download CSV'}</button><button className="subtle-link" type="button" onClick={onClose}>Close list</button></div></div>
+    <div className="overview-results-heading"><div><h3>{number(total)} matching agents</h3><p>{status ? `${status} agents` : 'Agents'} · filtered by the selected territory and time frame.</p></div><div className="overview-results-tools"><label>Sort by<select className="input" value={sortBy} onChange={(event) => { setSortBy(event.target.value); setPage(1); }}><option value="transactions">Transactions</option><option value="name">Name</option><option value="activity">Activity status</option><option value="registrationDate">Registration date</option></select></label><label>Order<select className="input" value={sortDirection} onChange={(event) => { setSortDirection(event.target.value); setPage(1); }}><option value="desc">Descending</option><option value="asc">Ascending</option></select></label><ListExportActions filename={`${network.toLocaleLowerCase().replaceAll(' ', '-')}-${String(status || 'agents').toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-')}`} title={`${network} agents`} subtitle={`${number(total)} agents · selected area and filters`} columns={exportColumns} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, endpoint, exportParams, { pageSize: 100 })} compact /><button className="subtle-link" type="button" onClick={onClose}>Close list</button></div></div>
     {error && <ErrorState message={error} />}
     {loading ? <LoadingState message="Loading matching agents…" /> : rows.length ? <>
       <div className="table-scroll"><table className="data-table overview-results-table"><thead><tr><th>Agent</th><th>Activity</th><th>Transactions</th><th>Province · District</th><th>Sector · Cell · Village</th><th><span className="sr-only">Open profile</span></th></tr></thead><tbody>{rows.map((agent) => <tr key={agent.id} onClick={() => navigate(network === 'MOOLA_PLUS' ? `/moola-plus/agents/${encodeURIComponent(agent.id)}` : `/irembo/agents/${encodeURIComponent(agent.id)}`)} tabIndex="0" onKeyDown={(event) => event.key === 'Enter' && navigate(network === 'MOOLA_PLUS' ? `/moola-plus/agents/${encodeURIComponent(agent.id)}` : `/irembo/agents/${encodeURIComponent(agent.id)}`)}>

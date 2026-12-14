@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import PageHeader from './PageHeader';
 import TerritoryLocationFields from './TerritoryLocationFields';
+import ListExportActions from './ListExportActions';
 
 const fullName = (person) => [person?.firstName, person?.lastName].filter(Boolean).join(' ') || 'Coordinator';
 const telValue = (value) => String(value || '').replace(/[^\d+]/g, '');
@@ -181,6 +182,21 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
   const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((key) => selectedKeys.includes(key));
   const toggleAll = () => setSelectedKeys((selected) => allVisibleSelected ? selected.filter((key) => !visibleKeys.includes(key)) : [...new Set([...selected, ...visibleKeys])]);
   const toggleSelected = (key) => setSelectedKeys((selected) => selected.includes(key) ? selected.filter((item) => item !== key) : [...selected, key]);
+  const adminInboxColumns = [
+    { label: 'Request', value: (item) => requestTitle(item) }, { label: 'Type', value: (item) => requestType(item) },
+    { label: 'Network', value: (item) => item.network?.includes('MOOLA_PLUS') ? 'Moola Plus' : 'Irembo' },
+    { label: 'Territory', value: (item) => item.destinationPath || item.toTerritory?.name || item.fromTerritory?.name || item.territory?.name },
+    { label: 'Submitted by', value: (item) => item.requestedByTc ? fullName(item.requestedByTc) : fullName(item.tc) },
+    { label: 'Submitted', value: (item) => { const date = requestDate(item); return date ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date)) : ''; } },
+    { label: 'Inbox status', value: (item) => { const state = readStates[requestKey(item)]; return state?.acknowledgedAt ? 'Acknowledged' : state?.readAt ? 'Read' : 'Unread'; } },
+  ];
+  const tcInboxColumns = [
+    { label: 'Notification', value: (item) => requestTitle(item) }, { label: 'Type', value: (item) => requestType(item) },
+    { label: 'Network', value: (item) => item.network?.includes('MOOLA_PLUS') ? 'Moola Plus' : 'Irembo' },
+    { label: 'District', value: (item) => item.toTerritory?.name || item.toTerritoryName || item.fromTerritory?.name || item.fromTerritoryName },
+    { label: 'Received', value: (item) => { const date = requestDate(item); return date ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date)) : ''; } },
+    { label: 'Status', value: (item) => tcNotificationStatus(item) },
+  ];
 
   const review = async (decision) => {
     if (!current) return;
@@ -277,6 +293,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void markInbox(selectedKeys, 'READ')} disabled={!selectedKeys.length}>Mark read</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => void markInbox(selectedKeys, 'ACKNOWLEDGE')} disabled={!selectedKeys.length}><CheckCheck size={15} />Acknowledge selected</button>
         </div>
+        <div className="report-export-row"><ListExportActions filename="admin-request-inbox" title="Admin request inbox" subtitle={`${inboxItems.length.toLocaleString()} requests · ${inboxFilter.toLowerCase()} filter`} columns={adminInboxColumns} rows={inboxItems} disabled={loadingInbox || !inboxItems.length} /></div>
         <div className="table-scroll"><table className="data-table admin-inbox-table"><thead><tr><th aria-label="Select request"></th><th>Request</th><th>Type</th><th>Territory</th><th>Submitted</th><th>Inbox status</th><th></th></tr></thead><tbody>
           {inboxItems.map((item) => {
             const key = requestKey(item);
@@ -320,6 +337,7 @@ export default function RequestNotifications({ role, mode = 'popup' }) {
           </div>
           <label className="admin-inbox-search"><Search size={16} /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search agent, district or update" /></label>
         </div>
+        <div className="report-export-row"><ListExportActions filename="tc-notifications" title="TC notifications" subtitle={`${inboxItems.length.toLocaleString()} notifications · ${inboxFilter.toLowerCase()} filter`} columns={tcInboxColumns} rows={inboxItems} disabled={loadingInbox || !inboxItems.length} /></div>
         <div className="table-scroll"><table className="data-table admin-inbox-table tc-notification-table"><thead><tr><th>Notification</th><th>Type</th><th>District</th><th>Received</th><th>Status</th><th></th></tr></thead><tbody>
           {inboxItems.map((item) => {
             const date = requestDate(item);

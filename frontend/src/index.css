@@ -3214,6 +3214,18 @@ html, body, #root {
 .movement-date-filter { display: grid; gap: 4px; color: #657267; font-size: 11px; font-weight: 650; }
 .movement-date-filter input { min-height: 36px; padding: 6px 8px; border: 1px solid #dfe5de; border-radius: 7px; color: #34443a; background: #fff; font: inherit; }
 
+.list-export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.list-export-actions .btn { white-space: nowrap; }
+.list-export-notice { flex-basis: 100%; color: #a14032; font-size: 11px; }
+.list-export-actions.compact { justify-content: flex-end; }
+.report-export-row { display: flex; justify-content: flex-end; padding: 0 0 10px; }
+.table-card-export { display: flex; justify-content: flex-end; padding: 12px 14px 0; }
+
+@media (max-width: 580px) {
+  .list-export-actions { width: 100%; }
+  .list-export-actions .btn { flex: 1 1 auto; }
+}
+
 @media (max-width: 700px) {
   .moola-movement-report > .surface-heading { align-items: flex-start; flex-direction: column; }
   .moola-movement-report .page-header-actions { width: 100%; align-items: stretch; }

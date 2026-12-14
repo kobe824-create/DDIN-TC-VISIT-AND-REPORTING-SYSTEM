@@ -6,7 +6,9 @@ import PageHeader from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components';
 import { OverviewFilters } from '../components/NetworkOverview';
 import AdminAgentMoves from '../components/AdminAgentMoves';
+import ListExportActions from '../components/ListExportActions';
 import { useAuth } from '../AuthContext';
+import { fetchAllPagedRows } from '../utils/list-export';
 
 const activityStatuses = [
   { name: 'Active', range: '80+ transactions' },
@@ -75,6 +77,17 @@ export default function MoolaPlusAgentList() {
   const totalAgents = Number(summary?.totalAgents || 0);
   const firstResult = total ? (page - 1) * pageSize + 1 : 0;
   const lastResult = Math.min(page * pageSize, total);
+  const exportParams = { ...(search.trim() ? { search: search.trim() } : {}), ...(status ? { status } : {}), ...territoryFilters };
+  const exportColumns = [
+    { label: 'Agent', value: (agent) => agent.name }, { label: 'Login', value: (agent) => agent.loginName },
+    { label: 'Phone', value: (agent) => agent.phone }, { label: 'Activity status', value: (agent) => agent.activityStatus },
+    { label: 'Reported transactions', value: (agent) => agent.reportedDepositCount }, { label: 'Province', value: (agent) => agent.province },
+    { label: 'District', value: (agent) => agent.district }, { label: 'Sector', value: (agent) => agent.sector },
+    { label: 'Cell', value: (agent) => agent.cell }, { label: 'Village', value: (agent) => agent.village },
+    { label: 'Business category', value: (agent) => agent.agentCategory || agent.businessType },
+    { label: 'Registered', value: (agent) => formatDate(agent.registrationDate) },
+    ...(user?.role === 'ADMIN' || user?.role === 'MANAGER' ? [{ label: 'Total deposited', value: (agent) => agent.totalDeposited == null ? '' : `${Number(agent.totalDeposited).toLocaleString()} RWF` }] : []),
+  ];
 
   return <div className="page moola-agent-list-page">
     <PageHeader title="Moola Plus agents" subtitle="Agent profiles and reported deposit activity from the DDIN registry." />
@@ -90,6 +103,7 @@ export default function MoolaPlusAgentList() {
       <select className="input agent-status-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} aria-label="Filter by activity status"><option value="">All activity statuses</option>{activityStatuses.map(({ name }) => <option key={name} value={name}>{name}</option>)}</select>
       <label className="agent-page-size-control"><span>Rows</span><select className="input" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} aria-label="Rows per page"><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label>
       <span className="agent-result-count">{total.toLocaleString()} agents</span>
+      <ListExportActions filename="moola-plus-agents" title="Moola Plus agents" subtitle={`${total.toLocaleString()} agents · filtered list`} columns={exportColumns} rows={agents} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/moola-plus/agents', exportParams)} />
     </section>
 
     {error && <ErrorState message={error} onRetry={() => setRetryKey((value) => value + 1)} />}

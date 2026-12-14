@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, MapPinned, Plus } from 'lucide-react';
 import api from '../api';
 import PageHeader from '../components/PageHeader';
 import { ErrorState, ListPagination, LoadingState, StatusBadge } from '../components';
+import ListExportActions from '../components/ListExportActions';
 
 const levelName = { PROVINCE: 'Province', DISTRICT: 'District', SECTOR: 'Sector', CELL: 'Cell', VILLAGE: 'Village' };
 
@@ -40,6 +41,13 @@ export default function TerritoryList() {
   roots.forEach((territory) => appendVisibleRows(territory));
   const pages = Math.ceil(rows.length / pageSize);
   const pageRows = rows.slice((page - 1) * pageSize, page * pageSize);
+  const parentName = (territory) => territories.find((item) => item.id === territory.parentId)?.name || '';
+  const territoryExportColumns = [
+    { label: 'Territory', value: (territory) => territory.name },
+    { label: 'Level', value: (territory) => levelName[territory.type] || territory.type },
+    { label: 'Parent', value: parentName }, { label: 'Code', value: (territory) => territory.code },
+    { label: 'Status', value: (territory) => territory.isActive ? 'Active' : 'Inactive' },
+  ];
 
   useEffect(() => {
     const lastPage = Math.max(pages, 1);
@@ -61,7 +69,7 @@ export default function TerritoryList() {
   };
 
   return <div className="territory-page page">
-    <PageHeader title="Territories" subtitle="Maintain the province, district, sector, cell and village structure used to scope field access." actions={<button className="btn btn-primary" onClick={() => navigate('/territories/new')}><Plus size={16} />Add province</button>} />
+    <PageHeader title="Territories" subtitle="Maintain the province, district, sector, cell and village structure used to scope field access." actions={<div className="page-header-actions"><ListExportActions filename="territories" title="Territories" subtitle={`${territories.length.toLocaleString()} territory records`} columns={territoryExportColumns} rows={territories} disabled={loading || Boolean(error) || !territories.length} compact /><button className="btn btn-primary" onClick={() => navigate('/territories/new')}><Plus size={16} />Add province</button></div>} />
     {error && <ErrorState message={error} onRetry={() => load()} />}
     {loading ? <LoadingState message="Loading territory structure…" /> : !error && <section className="surface-card territory-tree"><div className="territory-tree-header"><span>Area</span><span>Level</span><span>Status</span><span>Actions</span></div>{rows.length ? pageRows.map(renderRow) : <div className="table-empty"><div className="empty-mark"><MapPinned size={20} /></div><strong>No territories have been registered</strong><span>Start by adding a province.</span><button className="btn btn-primary btn-sm" onClick={() => navigate('/territories/new')}>Add province</button></div>}
       <ListPagination page={page} pages={pages} total={rows.length} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(value) => { setPageSize(value); setPage(1); }} />

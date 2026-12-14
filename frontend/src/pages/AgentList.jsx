@@ -6,9 +6,11 @@ import PageHeader from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components';
 import { OverviewFilters } from '../components/NetworkOverview';
 import AdminAgentMoves from '../components/AdminAgentMoves';
+import ListExportActions from '../components/ListExportActions';
 import { useAuth } from '../AuthContext';
 import MoolaPlusAgentList from './MoolaPlusAgentList';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
+import { fetchAllPagedRows } from '../utils/list-export';
 
 const formatDate = (value) => value ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium' }).format(new Date(value)) : '—';
 const statusClass = (value) => String(value || 'inactive').toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -53,6 +55,15 @@ function IremboAgentList() {
   }, [load, retryKey, search]);
 
   const first = total ? (page - 1) * 25 + 1 : 0;
+  const exportParams = { ...filters, status, search: search.trim() || undefined };
+  const exportColumns = [
+    { label: 'Agent', value: (agent) => agent.name }, { label: 'Agent ID', value: (agent) => agent.agentId },
+    { label: 'Phone', value: (agent) => agent.phoneNumber }, { label: 'Activity status', value: (agent) => agent.activityStatus },
+    { label: 'Transactions', value: (agent) => agent.transactionCount }, { label: 'Province', value: (agent) => agent.province },
+    { label: 'District', value: (agent) => agent.district }, { label: 'Sector', value: (agent) => agent.sector },
+    { label: 'Cell', value: (agent) => agent.cell }, { label: 'Village', value: (agent) => agent.village },
+    { label: 'Registered', value: (agent) => formatDate(agent.registrationDate) },
+  ];
   return <div className="page agent-list-page network-agent-list-page">
     <PageHeader title="Irembo agents" subtitle="Agents and transaction status from the Irembo activity feed." breadcrumbs={[{ label: 'Workspace', href: '/dashboard' }, { label: 'Agents' }]} />
     <OverviewFilters network="Irembo" options={options} value={filters} onChange={(next) => { setFilters(next); setPage(1); }} />
@@ -60,6 +71,7 @@ function IremboAgentList() {
       <label className="visit-search agent-search-field"><Search size={16} /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, agent code, phone or location" aria-label="Search Irembo agents" /></label>
       <select className="input agent-status-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} aria-label="Filter by activity status"><option value="">All activity statuses</option>{activityLevels.map(({ name }) => <option value={name} key={name}>{name}</option>)}</select>
       <span className="agent-result-count">{total.toLocaleString()} agents</span>
+      <ListExportActions filename="irembo-agents" title="Irembo agents" subtitle={`${total.toLocaleString()} agents · filtered list`} columns={exportColumns} rows={agents} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/irembo/agents', exportParams)} />
     </section>
     {error && <ErrorState message={error} onRetry={() => setRetryKey((value) => value + 1)} />}
     {loading ? <LoadingState message="Loading Irembo agents…" /> : <section className="surface-card agent-table-card">

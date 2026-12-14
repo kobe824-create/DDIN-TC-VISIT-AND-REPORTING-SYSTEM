@@ -5,6 +5,8 @@ import api from '../api';
 import { ErrorState, LoadingState } from '../components';
 import PageHeader from '../components/PageHeader';
 import TerritoryLocationFields from '../components/TerritoryLocationFields';
+import ListExportActions from '../components/ListExportActions';
+import { fetchAllPagedRows } from '../utils/list-export';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
 
 const tabs = [
@@ -118,6 +120,15 @@ export default function AgentMoveTracker() {
     LOCATION_PENDING: Number(summary.transferLocationPending || 0),
     NOT_MOVED: Number(summary.notMoved || 0),
   };
+  const movementExportParams = { network, status, kind, district: district || undefined, search: search.trim() || undefined };
+  const movementExportColumns = [
+    { label: 'Agent', value: (agent) => agent.name }, { label: 'Agent code', value: (agent) => agent.code },
+    { label: 'Phone', value: (agent) => agent.phone }, { label: 'Territory', value: (agent) => agent.district },
+    { label: 'Location', value: (agent) => agent.location },
+    { label: 'Movement type', value: (agent) => agent.movementType === 'TRANSFER' ? 'Transfer' : agent.movementType ? 'Relocation' : 'Not moved' },
+    { label: 'Status', value: (agent) => agent.transferLocationPending ? 'Transfer accepted · location needed' : agent.status === 'NOT_MOVED' ? 'Not moved yet' : agent.status === 'PENDING' ? 'Pending' : agent.movedByMe ? 'Moved by you' : 'Moved' },
+    { label: 'Movement date', value: (agent) => dateLabel(agent.movedAt) },
+  ];
 
   const startLocationAssignment = (agent) => {
     setSelectedLocationAgent(agent);
@@ -182,6 +193,7 @@ export default function AgentMoveTracker() {
         </select>
         <span className="move-tracker-result-count">{total.toLocaleString()} agents</span>
       </div>
+      <div className="report-export-row"><ListExportActions filename={`${networkName.toLowerCase().replaceAll(' ', '-')}-agent-movement-history`} title={`${networkName} agent movement history`} subtitle={`${total.toLocaleString()} agents · current filters`} columns={movementExportColumns} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/agent-movement-tracker', movementExportParams, { pageSize: 25 })} /></div>
 
       {error && <ErrorState message={error} onRetry={() => setRetryKey((current) => current + 1)} />}
       {locationNotice && <p className="request-notification-source-note" role="status">{locationNotice}</p>}

@@ -6,6 +6,8 @@ import MoolaAnalytics from '../components/MoolaAnalytics';
 import PageHeader from '../components/PageHeader';
 import { ErrorState, LoadingState, StatusBadge } from '../components';
 import { useAuth } from '../AuthContext';
+import ListExportActions from '../components/ListExportActions';
+import { fetchAllPagedRows } from '../utils/list-export';
 
 const formatDate = (value) => value ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Kigali' }).format(new Date(value)) : '—';
 const dateToday = () => new Date().toISOString().slice(0, 10);
@@ -30,6 +32,26 @@ export default function MoolaPlusReports() {
   const [movementUpdatedAt, setMovementUpdatedAt] = useState(null);
   const movementRequestIdRef = useRef(0);
   const movementRequestActiveRef = useRef(false);
+  const progressColumns = [
+    { label: 'TC', value: (row) => row.name }, { label: 'Assigned districts', value: (row) => row.assignedDistricts },
+    { label: 'Moved agents', value: (row) => row.movedAgents }, { label: 'Total agents', value: (row) => row.totalAgents },
+    { label: 'Pending agents', value: (row) => row.pendingAgents }, { label: 'Remaining not moved', value: (row) => row.remainingAgents },
+  ];
+  const movementColumns = [
+    { label: 'Type', value: (event) => event.kind === 'TRANSFER' ? 'Transfer' : event.kind === 'VENUE_ASSIGNMENT' || event.changeType === 'VENUE_ASSIGNMENT' ? 'Venue assignment' : event.kind === 'RELOCATION' ? 'TC relocation' : 'Admin relocation' },
+    { label: 'Agent', value: (event) => event.agentName }, { label: 'Agent ID', value: (event) => event.agentNumber || event.loginName },
+    { label: 'From', value: (event) => event.from }, { label: 'To', value: (event) => event.to },
+    { label: 'Requested by', value: (event) => event.requestedBy }, { label: 'Reviewed by', value: (event) => event.reviewedBy },
+    { label: 'Status', value: movementStatus }, { label: 'Date', value: (event) => formatDate(event.requestedAt) },
+  ];
+  const visitColumns = [
+    { label: 'Visit reference', value: (visit) => visit.visitId },
+    { label: 'Agent', value: (visit) => visit.externalAgentName || visit.agent?.name || 'Moola Plus agent' },
+    { label: 'Agent ID', value: (visit) => visit.externalAgentCode || visit.agent?.agentId },
+    { label: 'Coordinator', value: (visit) => [visit.tc?.firstName, visit.tc?.lastName].filter(Boolean).join(' ') || visit.tc?.username },
+    { label: 'Status', value: (visit) => visit.visitStatus }, { label: 'Counts for metrics', value: (visit) => visit.countsForMetrics === false ? 'No · follow-up' : 'Yes' },
+    { label: 'Check-in', value: (visit) => formatDate(visit.checkInTime || visit.visitDate) },
+  ];
   const load = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError('');
@@ -108,11 +130,13 @@ export default function MoolaPlusReports() {
           </section>
           <section className="movement-progress-panel" aria-label="Moola Plus TC movement progress">
             <div className="movement-progress-heading"><div><h3>TC movement progress</h3><p>Unique completed transfers and relocations compared with each TC’s current assigned roster.</p></div><span>Live · all time</span></div>
+            <div className="report-export-row"><ListExportActions filename="moola-plus-tc-movement-progress" title="Moola Plus TC movement progress" subtitle="All time · unique agents in each TC’s assigned territory roster" columns={progressColumns} rows={movementReport?.progress || []} disabled={!movementReport?.progress?.length} /></div>
             <div className="table-scroll"><table className="data-table report-table movement-progress-table"><thead><tr><th>TC</th><th>Assigned districts</th><th>Moved / total agents</th><th>Pending</th><th>Remaining not moved</th></tr></thead><tbody>
               {(movementReport?.progress || []).map((row) => <tr key={row.tcId}><td><strong>{row.name}</strong></td><td>{row.assignedDistricts}</td><td><strong>{Number(row.movedAgents || 0).toLocaleString()} / {Number(row.totalAgents || 0).toLocaleString()}</strong></td><td>{Number(row.pendingAgents || 0).toLocaleString()}</td><td>{Number(row.remainingAgents || 0).toLocaleString()}</td></tr>)}
               {!(movementReport?.progress || []).length && <tr><td className="report-empty" colSpan="5">No active TC territory assignments found.</td></tr>}
             </tbody></table></div>
           </section>
+          <div className="report-export-row"><ListExportActions filename="moola-plus-transfer-relocation-records" title="Moola Plus transfers and relocations" subtitle={`${movementFromDate} to ${movementToDate} · ${movementReport?.events?.length || 0}${movementReport?.eventLimitReached ? ' latest records (maximum 1,000)' : ' records'}`} columns={movementColumns} rows={movementReport?.events || []} disabled={!movementReport?.events?.length} /></div>
           <div className="table-scroll"><table className="data-table report-table movement-table"><thead><tr><th>Type</th><th>Agent & login</th><th>From</th><th>To</th><th>Requested by</th><th>Reviewed by</th><th>Status</th><th>Date</th></tr></thead><tbody>
             {(movementReport?.events || []).map((event) => <tr key={event.id} className="movement-report-row" tabIndex={0} role="link" onClick={() => navigate(`/reports/movements/${encodeURIComponent(event.id)}`)} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter' || keyEvent.key === ' ') { keyEvent.preventDefault(); navigate(`/reports/movements/${encodeURIComponent(event.id)}`); } }}><td>{event.kind === 'TRANSFER' ? 'Transfer' : event.kind === 'VENUE_ASSIGNMENT' || event.changeType === 'VENUE_ASSIGNMENT' ? 'Venue assignment' : event.kind === 'RELOCATION' ? 'TC relocation' : 'Admin relocation'}</td><td><strong>{event.agentName}</strong><small className="visit-subtext">{event.agentNumber}</small></td><td>{event.from}</td><td>{event.to}</td><td>{event.requestedBy}</td><td>{event.reviewedBy}</td><td><span className={`movement-status ${String(event.status).toLowerCase().replaceAll('_', '-')}`}>{movementStatus(event)}</span></td><td>{formatDate(event.requestedAt)}</td></tr>)}
             {!movementReport?.events?.length && <tr><td className="report-empty" colSpan="8">No Moola Plus transfers or relocations were recorded during this period.</td></tr>}
@@ -121,7 +145,7 @@ export default function MoolaPlusReports() {
         </>}
       </section>}
       <section className="moola-analytics moola-report-visits">
-        <div className="surface-heading"><div><span className="section-kicker">FIELD ACTIVITY</span><h3>Moola Plus visits</h3><p>Visits use upstream Moola Plus IDs and count under the rolling three-month coverage rule.</p></div><button className="btn btn-secondary btn-sm" onClick={() => navigate('/visits')}>All visits</button></div>
+        <div className="surface-heading"><div><span className="section-kicker">FIELD ACTIVITY</span><h3>Moola Plus visits</h3><p>Visits use upstream Moola Plus IDs and count under the rolling three-month coverage rule.</p></div><div className="page-header-actions"><ListExportActions filename="moola-plus-visits" title="Moola Plus visits" subtitle="All recorded visits · current account access" columns={visitColumns} disabled={!visitSummary?.total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/visits', { network: 'MOOLA_PLUS' })} compact /><button className="btn btn-secondary btn-sm" onClick={() => navigate('/visits')}>All visits</button></div></div>
         <div className="metric-grid">
           <article className="metric-card"><span className="metric-index">V1</span><div className="metric-content"><span className="metric-label">Counted visits</span><strong className="metric-value">{Number(visitSummary?.total || 0).toLocaleString()}</strong><span className="metric-caption">Eligible for coverage metrics</span></div></article>
           <article className="metric-card"><span className="metric-index">V2</span><div className="metric-content"><span className="metric-label">Agents visited</span><strong className="metric-value">{Number(visitSummary?.uniqueAgentsVisited || 0).toLocaleString()}</strong><span className="metric-caption">Completed field visits</span></div></article>

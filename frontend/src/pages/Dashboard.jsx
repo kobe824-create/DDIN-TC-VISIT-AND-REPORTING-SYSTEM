@@ -10,6 +10,8 @@ import { ErrorState, ListPagination, LoadingState, StatusBadge } from '../compon
 import MoolaAnalytics from '../components/MoolaAnalytics';
 import IremboActivity from '../components/IremboActivity';
 import { OverviewAgentResults, OverviewFilters, PerformanceRanking } from '../components/NetworkOverview';
+import ListExportActions from '../components/ListExportActions';
+import { fetchAllPagedRows } from '../utils/list-export';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
 
 const formatDate = (value, options) => value ? new Intl.DateTimeFormat('en-GB', options).format(new Date(value)) : '—';
@@ -137,6 +139,16 @@ export default function Dashboard() {
   const activityDescription = dashboard?.selectedRange
     ? `Showing activity from ${formatDate(`${dashboard.selectedRange.fromDate}T00:00:00`, { day: 'numeric', month: 'short', year: 'numeric' })} through ${formatDate(`${dashboard.selectedRange.toDate}T00:00:00`, { day: 'numeric', month: 'short', year: 'numeric' })}.`
     : 'Choose a date range for dashboard activity.';
+  const dashboardVisitColumns = [
+    { label: 'Agent', value: (visit) => visit.externalAgentName || visit.agent?.name || 'Unknown agent' },
+    { label: 'Agent ID', value: (visit) => visit.externalAgentCode || visit.agent?.agentId },
+    { label: 'Visit', value: (visit) => visit.visitId }, { label: 'Coordinator', value: (visit) => personName(visit.tc) },
+    { label: 'Status', value: (visit) => visit.visitStatus }, { label: 'GPS location check', value: (visit) => visit.locationStatus },
+    { label: 'Date', value: (visit) => formatDate(visit.visitDate || visit.checkInTime, { day: '2-digit', month: 'short', year: 'numeric' }) },
+  ];
+  const loadAllDashboardVisits = () => fetchAllPagedRows(api, '/api/v1/reports/visits', {
+    network, ...(network === 'IREMBO' && activeRange ? { fromDate: activeRange.fromDate, toDate: activeRange.toDate } : {}),
+  }, { pageSize: 100 });
 
   return <div className="dashboard-page">
     <section className="welcome-panel">
@@ -171,7 +183,7 @@ export default function Dashboard() {
             <MetricCard index="M4" label="GPS verified" value={Number(moolaVisitSummary?.verified || 0).toLocaleString()} caption="Counted completed visits with verified GPS" />
           </div>
           <section className="surface-card recent-visits-card">
-            <div className="surface-heading"><div><span className="section-kicker">MOOLA PLUS FIELD ACTIVITY</span><h3>Recent visits</h3><p>Visit records use DDIN agent IDs and remain separate from the Irembo roster.</p></div><button className="btn btn-secondary btn-sm" onClick={() => navigate('/visits')}>All Moola visits <ArrowRight size={14} /></button></div>
+          <div className="surface-heading"><div><span className="section-kicker">MOOLA PLUS FIELD ACTIVITY</span><h3>Recent visits</h3><p>Visit records use DDIN agent IDs and remain separate from the Irembo roster.</p></div><div className="page-header-actions"><ListExportActions filename="moola-plus-dashboard-visits" title="Moola Plus dashboard visits" subtitle={`${Number(moolaVisitSummary?.total || 0).toLocaleString()} visits · current account access`} columns={dashboardVisitColumns} disabled={visitsLoading || Boolean(visitsError) || !visitTotal} loadRows={loadAllDashboardVisits} compact /><button className="btn btn-secondary btn-sm" onClick={() => navigate('/visits')}>All Moola visits <ArrowRight size={14} /></button></div></div>
             {visitsLoading ? <LoadingState message="Loading Moola Plus visits…" /> : visitsError ? <ErrorState message={visitsError} onRetry={() => setVisitsRetryKey((key) => key + 1)} /> : visits.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Agent</th><th>Visit</th><th>Coordinator</th><th>Status</th><th>Date</th></tr></thead><tbody>{visits.map((visit) => <tr key={visit.id} onClick={() => navigate(`/visits/${visit.id}`)}><td><strong>{visit.externalAgentName || visit.agent?.name || 'Moola Plus agent'}</strong><small className="visit-subtext">{visit.externalAgentCode || visit.agent?.agentId || '—'}</small></td><td>{visit.visitId}{visit.countsForMetrics === false && <small className="metric-exclusion-note">Follow-up · excluded</small>}</td><td>{personName(visit.tc)}</td><td><StatusBadge status={visit.visitStatus} /></td><td>{formatDate(visit.visitDate || visit.checkInTime, { day: '2-digit', month: 'short', year: 'numeric' })}</td></tr>)}</tbody></table></div> : <div className="detail-empty">No Moola Plus visits have been recorded in this period.</div>}
             {visitPages > 1 && <ListPagination page={visitPage} pages={visitPages} total={visitTotal} pageSize={visitPageSize} onPageChange={setVisitPage} onPageSizeChange={(value) => { setVisitPageSize(value); setVisitPage(1); }} />}
           </section>
@@ -212,7 +224,7 @@ export default function Dashboard() {
       <article className="surface-card visits-card">
         <div className="surface-heading">
           <div><span className="section-kicker">FIELD ACTIVITY</span><h3>Recent visits</h3><p>{activityDescription}</p></div>
-          <button className="text-link" onClick={() => navigate('/visits')}>All visits <ArrowRight size={15} /></button>
+          <div className="page-header-actions"><ListExportActions filename={`${network.toLowerCase().replaceAll('_', '-')}-dashboard-visits`} title={`${network === 'MOOLA_PLUS' ? 'Moola Plus' : 'Irembo'} dashboard visits`} subtitle={`${visitTotal.toLocaleString()} visits · dashboard period and account access`} columns={dashboardVisitColumns} disabled={visitsLoading || Boolean(visitsError) || !visitTotal} loadRows={loadAllDashboardVisits} compact /><button className="text-link" onClick={() => navigate('/visits')}>All visits <ArrowRight size={15} /></button></div>
         </div>
         {visitsLoading ? <LoadingState message="Loading visits…" /> : visitsError ? <ErrorState message={visitsError} onRetry={() => setVisitsRetryKey((key) => key + 1)} /> : visits.length ? <div className="table-scroll"><table className="data-table dashboard-table">
           <thead><tr><th>Agent</th><th>Coordinator</th><th>Visit status</th><th>Location check</th><th>When</th><th><span className="sr-only">Open record</span></th></tr></thead>
