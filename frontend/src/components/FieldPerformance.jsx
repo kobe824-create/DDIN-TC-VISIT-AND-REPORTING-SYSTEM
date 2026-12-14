@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import api from '../api';
 import { ErrorState, LoadingState } from './index';
+import ListExportActions from './ListExportActions';
 
 const TARGET_PER_DAY = 6;
 const areaLabels = { PROVINCE: 'Province', DISTRICT: 'District', SECTOR: 'Sector', CELL: 'Cell', VILLAGE: 'Village' };
@@ -248,7 +249,7 @@ export function PlanPanel({ network = 'IREMBO', month, plans, area, onSave, onDe
           <button className="btn btn-primary" type="submit" disabled={saving || !area || !preview}><CalendarDays size={15} />{saving ? 'Saving plan…' : 'Save field plan'}</button>
         </form>
       </>}
-      <div className="field-plan-list-heading"><div><strong>{monthLabel(month)} plans</strong><span>{loading ? 'Loading field plans…' : `${plans.length} planned field day${plans.length === 1 ? '' : 's'}`}</span></div></div>
+      <div className="field-plan-list-heading"><div><strong>{monthLabel(month)} plans</strong><span>{loading ? 'Loading field plans…' : `${plans.length} planned field day${plans.length === 1 ? '' : 's'}`}</span></div><ListExportActions filename={`field-plans-${month}`} title={`Field plans · ${monthLabel(month)}`} subtitle={`${plans.length.toLocaleString()} planned field days`} columns={[{ label: 'Territory', value: (plan) => planTerritoryPath(plan.territory) || plan.territory?.name }, { label: 'Start date', value: (plan) => String(plan.planDate).slice(0, 10) }, { label: 'End date', value: (plan) => String(plan.endDate || plan.planDate).slice(0, 10) }, { label: 'Agent target', value: (plan) => plan.targetAgents }, { label: 'Agents reached', value: (plan) => plan.actualAgentsReached }, { label: 'Target met', value: (plan) => plan.hitTarget ? 'Yes' : 'No' }, { label: 'Notes', value: (plan) => plan.notes }]} rows={plans} disabled={loading || !plans.length} compact /></div>
       {loading ? <div className="field-plan-empty">Loading this month’s plans…</div> : plans.length ? <ul className="field-plan-list">{plans.map((plan) => {
         const dateKey = String(plan.planDate).slice(0, 10);
         const endKey = String(plan.endDate || plan.planDate).slice(0, 10);
@@ -350,6 +351,7 @@ function AdminView({ data, explorer, explorerState, periodLabel, openTerritory, 
     <section className="field-progress-grid">
       <article className="surface-card field-leaderboard-card">
         <div className="field-section-heading"><div><span className="section-kicker">COORDINATOR COMPARISON</span><h3>TC performance</h3><p>Ranked by the share of assigned agents reached during the selected period.</p></div><span className="field-section-icon"><UsersRound size={18} /></span></div>
+        <div className="report-export-row"><ListExportActions filename="tc-field-performance" title="TC field performance" subtitle={periodLabel} columns={[{ label: 'TC', value: (tc) => tc.name }, { label: 'Districts', value: (tc) => tc.assignedDistricts }, { label: 'Assigned agents', value: (tc) => tc.totalAgents }, { label: 'Agents reached', value: (tc) => tc.visitedAgents }, { label: 'Remaining agents', value: (tc) => tc.remainingAgents }, { label: 'Coverage', value: (tc) => percent(tc.coveragePercentage) }, { label: 'Average per field day', value: (tc) => tc.averageAgentsPerFieldDay }, { label: 'Daily minimum', value: (tc) => tc.minimumAgentsPerDay }, { label: 'Visits', value: (tc) => tc.completedVisits }]} rows={rankings} disabled={!rankings.length} /></div>
         <div className="field-table-wrap"><table className="field-performance-table"><thead><tr><th>Rank · TC</th><th>Agent coverage</th><th>Avg / field day</th><th>Daily minimum</th><th>Visits</th></tr></thead><tbody>
           {rankings.map((tc, index) => <tr key={tc.tcId}>
             <td><span className={`field-rank ${index < 3 ? 'top' : ''}`}>{String(index + 1).padStart(2, '0')}</span><span className="field-tc-name"><strong>{tc.name}</strong><small>{tc.assignedDistricts} district{tc.assignedDistricts === 1 ? '' : 's'} · {tc.totalAgents} assigned agents</small></span></td>
