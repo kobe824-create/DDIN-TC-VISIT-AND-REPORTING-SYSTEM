@@ -3,6 +3,7 @@ import { Copy, ExternalLink, MessageCircle, RefreshCw, UsersRound } from 'lucide
 import api from '../api';
 import PageHeader from '../components/PageHeader';
 import { ErrorState, LoadingState } from '../components';
+import ListExportActions from '../components/ListExportActions';
 import { MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
 
 const phoneDigits = (value) => {
@@ -125,6 +126,7 @@ function MoolaPlusSectorGroups() {
     {loading ? <LoadingState message="Loading Moola Plus territories…" /> : !error && sectors.length ? <div className="sector-groups-list">
       {sectors.map((sector) => <section className="surface-card sector-group-card" key={sector.id}>
         <header><span className="sector-group-icon"><UsersRound size={18} /></span><div><span>{sector.districtName}</span><h2>{sector.breadcrumb || sector.name}</h2></div><strong>{sector.agents.length} agent{sector.agents.length === 1 ? '' : 's'}</strong></header>
+        {sector.agents.length > 0 && <div className="report-export-row"><ListExportActions filename={`moola-plus-${sector.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-agents`} title={`Moola Plus agents · ${sector.breadcrumb || sector.name}`} subtitle={`${sector.agents.length.toLocaleString()} agents in this territory`} columns={[{ label: 'Agent', value: (agent) => agent.name }, { label: 'Agent ID', value: (agent) => agent.agentId }, { label: 'Phone', value: (agent) => agent.phoneNumber }, { label: 'Territory', value: () => sector.breadcrumb || sector.name }, { label: 'WhatsApp invitation', value: (agent) => sector.inviteDelivery?.sentAgents?.some((item) => item.id === agent.id) ? 'Sent' : sector.inviteDelivery?.notWhatsAppAgents?.some((item) => item.id === agent.id) ? 'Not registered' : 'Not sent' }]} rows={sector.agents} compact /></div>}
         {sector.providerAvailable && <div className="sector-auto-group">
           <div className="sector-group-name-field"><label htmlFor={`moola-group-name-${sector.id}`}>WhatsApp group name</label><input id={`moola-group-name-${sector.id}`} value={groupNames[sector.id] || ''} maxLength={25} disabled={Boolean(sector.group?.providerManaged)} onChange={(event) => setGroupNames((current) => ({ ...current, [sector.id]: event.target.value }))} placeholder="Enter a group name" /><small>{(groupNames[sector.id] || '').length}/25 characters</small></div>
           <label><input type="checkbox" checked={consents[sector.id] === true} onChange={(event) => setConsents((current) => ({ ...current, [sector.id]: event.target.checked }))} /><span>I confirm that each agent to be added has agreed to join this WhatsApp group and to share their number with the provider.</span></label>
