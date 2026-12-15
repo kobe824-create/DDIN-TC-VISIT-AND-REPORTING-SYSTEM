@@ -77,6 +77,13 @@ function csvCell(value) {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+function locationRosterCsvCell(value) {
+  let text = value == null ? '' : String(value);
+  const isNumber = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text);
+  if (!isNumber && /^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+  return csvCell(text);
+}
+
 const DDIN_REPORTS_BASE_URL = (process.env.DDIN_REPORTS_API_BASE_URL
   || 'https://core-api.ddin.rw/v1/agency/thirdpartyagency/services/reports').replace(/\/$/, '');
 const DDIN_AGENT_LIST_URL = process.env.DDIN_AGENT_LIST_API_URL || `${DDIN_REPORTS_BASE_URL}/agents/list`;
@@ -448,6 +455,63 @@ function exportNetworkAgentsCsv(res, agents, network) {
   res.send([headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n'));
 }
 
+async function exportNetworkAgentLocationRosterCsv(res, agents, network) {
+  const territoryIds = [...new Set(agents.map((agent) => agent.fieldLocation?.territoryId || agent.localTerritoryId).filter(Boolean))];
+  const assignments = territoryIds.length ? await prisma.tcTerritoryAssignment.findMany({
+    where: {
+      isActive: true,
+      territoryId: { in: territoryIds },
+      tc: { is: { role: 'TC', isActive: true } },
+    },
+    select: { territoryId: true, tc: { select: { firstName: true, lastName: true, username: true } } },
+    orderBy: [{ territoryId: 'asc' }, { tc: { firstName: 'asc' } }, { tc: { lastName: 'asc' } }],
+  }) : [];
+  const tcNamesByTerritory = new Map();
+  for (const assignment of assignments) {
+    const name = [assignment.tc.firstName, assignment.tc.lastName].filter(Boolean).join(' ').trim() || assignment.tc.username;
+    if (!name) continue;
+    const names = tcNamesByTerritory.get(assignment.territoryId) || [];
+    if (!names.includes(name)) names.push(name);
+    tcNamesByTerritory.set(assignment.territoryId, names);
+  }
+
+  const headers = [
+    'Agent names', 'Agent contacts', 'Agent TCs', 'Agent province', 'Agent district',
+    'Agent sector', 'Agent cell', 'Agent village', 'Agent venue', 'Agent address',
+    'Agent latitude', 'Agent longitude', 'GPS accuracy', 'Location verified', 'Agent ID', 'Franchise',
+  ];
+  const rows = agents.map((agent) => {
+    const location = agent.fieldLocation || {};
+    const hasFieldRecordLocation = network === 'irembo' ? Boolean(agent.localAgentId) : Boolean(agent.fieldLocation);
+    const territoryId = location.territoryId || agent.localTerritoryId || '';
+    const province = hasFieldRecordLocation && location.province !== undefined ? location.province : agent.province || '';
+    const district = hasFieldRecordLocation ? location.district || '' : agent.district || '';
+    const sector = hasFieldRecordLocation ? location.sector || '' : agent.sector || '';
+    const cell = hasFieldRecordLocation ? location.cell || '' : agent.cell || '';
+    const village = hasFieldRecordLocation ? location.village || '' : agent.village || '';
+    const venue = hasFieldRecordLocation
+      ? location.venue || ''
+      : network === 'moola-plus' ? (agent.city || '') : (agent.businessName || '');
+    const locationVerified = hasFieldRecordLocation && location.locationVerified != null
+      ? (location.locationVerified ? 'Yes' : 'No')
+      : '';
+    return [
+      agent.name || agent.loginName || '', agent.phoneNumber || agent.phone || '',
+      (tcNamesByTerritory.get(territoryId) || []).join('; '), province, district,
+      sector, cell, village, venue, hasFieldRecordLocation ? location.address || '' : '',
+      hasFieldRecordLocation && location.latitude != null ? location.latitude : '',
+      hasFieldRecordLocation && location.longitude != null ? location.longitude : '',
+      hasFieldRecordLocation && location.accuracy != null ? location.accuracy : '',
+      locationVerified, agent.agentId || agent.loginName || '', network === 'irembo' ? 'Irembo' : 'Moola Plus',
+    ];
+  });
+  const networkSlug = network === 'irembo' ? 'irembo' : 'moola-plus';
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${networkSlug}-agent-location-roster.csv"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(`\uFEFF${[headers, ...rows].map((row) => row.map(locationRosterCsvCell).join(',')).join('\r\n')}`);
+}
+
 async function filterMoolaAgentsByAreaIds(agents, query = {}) {
   const filters = ['provinceId', 'territoryId', 'sectorId', 'cellId', 'villageId'];
   if (!filters.some((field) => String(query[field] || '').trim())) return agents;
@@ -600,21 +664,34 @@ const agentCodeKey = (value) => String(value || '').trim().toLocaleUpperCase();
 
 async function enrichIremboTerritories(agents) {
   const codes = [...new Set(agents.map((agent) => String(agent.agentId || '').trim()).filter(Boolean))];
-  if (!codes.length) return agents;
-  const localRows = [];
+  const phoneSuffixes = [...new Set(agents.map((agent) => normalizePhoneField(agent.phoneNumber))
+    .filter(Boolean).map((phone) => phone.replace(/\D/g, '').slice(-9)).filter((phone) => phone.length === 9))];
+  if (!codes.length && !phoneSuffixes.length) return agents;
+  const localRowsById = new Map();
+  const localSelect = {
+    id: true, agentId: true, name: true, phoneNumber: true, territoryId: true, isOnHold: true,
+    venue: true, address: true, registeredLatitude: true, registeredLongitude: true,
+    gpsAccuracy: true, locationVerified: true,
+    territory: { select: { name: true, parent: { select: { name: true } } } },
+    sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } },
+  };
   for (let start = 0; start < codes.length; start += 500) {
-    localRows.push(...await prisma.agent.findMany({
+    const rows = await prisma.agent.findMany({
       // Match the external Irembo roster case-insensitively so saved venue and
       // movement state still joins to its local agent record when casing differs.
       where: { agentId: { in: codes.slice(start, start + 500), mode: 'insensitive' } },
-      select: {
-        id: true, agentId: true, territoryId: true, isOnHold: true,
-        venue: true,
-        territory: { select: { name: true, parent: { select: { name: true } } } },
-        sector: { select: { name: true } }, cell: { select: { name: true } }, village: { select: { name: true } },
-      },
-    }));
+      select: localSelect,
+    });
+    for (const row of rows) localRowsById.set(row.id, row);
   }
+  for (let start = 0; start < phoneSuffixes.length; start += 100) {
+    const rows = await prisma.agent.findMany({
+      where: { OR: phoneSuffixes.slice(start, start + 100).map((suffix) => ({ phoneNumber: { endsWith: suffix } })) },
+      select: localSelect,
+    });
+    for (const row of rows) localRowsById.set(row.id, row);
+  }
+  const localRows = [...localRowsById.values()];
   const preferredCodeByKey = new Map(codes.map((code) => [agentCodeKey(code), code]));
   const byCode = new Map();
   const scoreByCode = new Map();
@@ -628,14 +705,41 @@ async function enrichIremboTerritories(agents) {
       scoreByCode.set(key, score);
     }
   }
+  const localRowsByPhone = new Map();
+  for (const local of localRows) {
+    const phone = normalizePhoneField(local.phoneNumber);
+    if (!phone) continue;
+    const matches = localRowsByPhone.get(phone) || [];
+    matches.push(local);
+    localRowsByPhone.set(phone, matches);
+  }
+  const normalizeAgentName = (value) => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ');
   return agents.map((agent) => {
-    const local = byCode.get(agentCodeKey(agent.agentId));
+    const codeMatch = byCode.get(agentCodeKey(agent.agentId));
+    const phoneMatches = localRowsByPhone.get(normalizePhoneField(agent.phoneNumber)) || [];
+    const sameNameMatches = phoneMatches.filter((candidate) => normalizeAgentName(candidate.name) === normalizeAgentName(agent.name));
+    const local = codeMatch || (sameNameMatches.length === 1 ? sameNameMatches[0] : null);
     if (!local) return agent;
     return {
       ...agent,
       localAgentId: local.id,
       localTerritoryId: local.territoryId,
       venue: local.venue || '',
+      fieldLocation: {
+        territoryId: local.territoryId,
+        province: local.territory?.parent?.name || '',
+        district: local.territory?.name || '',
+        sector: local.sector?.name || '',
+        cell: local.cell?.name || '',
+        village: local.village?.name || '',
+        venue: local.venue || '',
+        address: local.address || '',
+        latitude: local.registeredLatitude,
+        longitude: local.registeredLongitude,
+        accuracy: local.gpsAccuracy,
+        locationVerified: local.locationVerified,
+      },
       registryDistrict: agent.district || '',
       isOnHold: local.isOnHold,
       province: local.territory?.parent?.name || agent.province || '',
@@ -1354,6 +1458,9 @@ router.get('/moola-plus/agents', authenticateToken, requireRole('ADMIN', 'MANAGE
         .some((value) => String(value || '').toLocaleLowerCase().includes(search));
     });
     const withFilters = sortNetworkAgents(filtered, req.query);
+    if (String(req.query.download || '').toLowerCase() === 'location-roster') {
+      return exportNetworkAgentLocationRosterCsv(res, withFilters, 'moola-plus');
+    }
     if (String(req.query.download || '').toLowerCase() === 'csv') return exportNetworkAgentsCsv(res, withFilters, 'moola-plus');
     const summary = getMoolaAnalytics(dateAndLocationFiltered, registry.fetchedAt, registry.stale, canSeeMoney, registry.balanceRows);
     const requestedPage = Number.parseInt(req.query.page, 10);
@@ -1393,6 +1500,9 @@ router.get('/irembo/agents', authenticateToken, requireRole('ADMIN', 'MANAGER', 
     const filtered = sortNetworkAgents(filterNetworkAgents(scoped, req.query).filter((agent) => queryMatchesAgent(agent, req.query))
       .filter((agent) => !search || [agent.name, agent.agentId, agent.phoneNumber, agent.district, agent.sector, agent.cell, agent.village, agent.franchisee]
         .some((value) => String(value || '').toLocaleLowerCase().includes(search))), req.query);
+    if (String(req.query.download || '').toLowerCase() === 'location-roster') {
+      return exportNetworkAgentLocationRosterCsv(res, filtered, 'irembo');
+    }
     if (String(req.query.download || '').toLowerCase() === 'csv') return exportNetworkAgentsCsv(res, filtered, 'irembo');
     const requestedPage = Number.parseInt(req.query.page, 10);
     const requestedLimit = Number.parseInt(req.query.limit, 10);

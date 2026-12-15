@@ -3,10 +3,13 @@ import { Download } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../AuthContext';
 
-export default function AgentLocationRosterDownload() {
+export default function AgentLocationRosterDownload({ network, filters = {}, disabled = false }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const isMoolaPlus = network === 'MOOLA_PLUS';
+  const networkLabel = isMoolaPlus ? 'Moola Plus' : 'Irembo';
+  const endpoint = isMoolaPlus ? '/api/v1/reports/moola-plus/agents' : '/api/v1/reports/irembo/agents';
 
   if (!['ADMIN', 'MANAGER'].includes(String(user?.role || '').toUpperCase())) return null;
 
@@ -15,14 +18,17 @@ export default function AgentLocationRosterDownload() {
     setBusy(true);
     setNotice('');
     try {
-      const response = await api.get('/api/v1/agents/location-roster.csv', { responseType: 'blob' });
+      const response = await api.get(endpoint, {
+        params: { ...filters, download: 'location-roster' },
+        responseType: 'blob',
+      });
       const blob = response.data;
       if (blob?.type?.includes('application/json')) {
         const payload = JSON.parse(await blob.text());
         throw new Error(payload.error || 'Could not download the agent roster.');
       }
       const contentDisposition = response.headers?.['content-disposition'] || '';
-      const filename = contentDisposition.match(/filename="?([^";]+)"?/i)?.[1] || 'ddin-agent-location-roster.csv';
+      const filename = contentDisposition.match(/filename="?([^";]+)"?/i)?.[1] || `${isMoolaPlus ? 'moola-plus' : 'irembo'}-agent-location-roster.csv`;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
@@ -43,8 +49,8 @@ export default function AgentLocationRosterDownload() {
   };
 
   return <div className="agent-roster-download">
-    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void downloadRoster()} disabled={busy} title="Download every saved Irembo agent record with its current stored location and agent ID">
-      <Download size={14} />{busy ? 'Preparing roster…' : 'Download saved Irembo roster CSV'}
+    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void downloadRoster()} disabled={busy || disabled} title={`Download the ${networkLabel} agent locations using the current list filters and saved field locations`}>
+      <Download size={14} />{busy ? 'Preparing roster…' : `Download ${networkLabel} location roster CSV`}
     </button>
     {notice && <span className="list-export-notice" role="status">{notice}</span>}
   </div>;
