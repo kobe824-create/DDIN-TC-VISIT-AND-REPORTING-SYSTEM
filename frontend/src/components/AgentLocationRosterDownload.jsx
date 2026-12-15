@@ -43,8 +43,8 @@ export default function AgentLocationRosterDownload() {
   };
 
   return <div className="agent-roster-download">
-    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void downloadRoster()} disabled={busy} title="Download every agent and the locations stored in the system">
-      <Download size={14} />{busy ? 'Preparing roster…' : 'Download all agents CSV'}
+    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void downloadRoster()} disabled={busy} title="Download every Irembo agent and the locations stored in the system">
+      <Download size={14} />{busy ? 'Preparing roster…' : 'Download full Irembo roster CSV'}
     </button>
     {notice && <span className="list-export-notice" role="status">{notice}</span>}
   </div>;
