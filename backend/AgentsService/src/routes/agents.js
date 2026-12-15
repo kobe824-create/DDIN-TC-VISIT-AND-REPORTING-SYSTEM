@@ -1377,11 +1377,14 @@ router.get('/location-roster.csv', authenticateToken, requireRole('ADMIN', 'MANA
 
     const headers = [
       'Agent names', 'Agent contacts', 'Agent TCs', 'Agent province', 'Agent district',
-      'Agent sector', 'Agent cell', 'Agent village', 'Agent venue',
+      'Agent sector', 'Agent cell', 'Agent village', 'Agent venue', 'Agent ID',
     ];
+    const generatedAt = new Date();
+    const generatedStamp = generatedAt.toISOString().replace(/[:.]/g, '-');
     res.status(200);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="ddin-agent-location-roster-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="ddin-agent-location-roster-${generatedStamp}.csv"`);
+    res.setHeader('X-Roster-Generated-At', generatedAt.toISOString());
     res.setHeader('Cache-Control', 'no-store');
     await writeCsvChunk(res, `\uFEFF${headers.map(agentRosterCsvCell).join(',')}\r\n`);
 
@@ -1392,7 +1395,7 @@ router.get('/location-roster.csv', authenticateToken, requireRole('ADMIN', 'MANA
         take: 500,
         orderBy: { id: 'asc' },
         select: {
-          id: true, name: true, phoneNumber: true, venue: true, territoryId: true,
+          id: true, agentId: true, name: true, phoneNumber: true, venue: true, territoryId: true,
           territory: { select: { name: true, parent: { select: { name: true } } } },
           sector: { select: { name: true } },
           cell: { select: { name: true } },
@@ -1410,6 +1413,7 @@ router.get('/location-roster.csv', authenticateToken, requireRole('ADMIN', 'MANA
         agent.cell?.name,
         agent.village?.name,
         agent.venue,
+        agent.agentId,
       ].map(agentRosterCsvCell).join(',')).join('\r\n');
       await writeCsvChunk(res, `${csvRows}\r\n`);
       cursor = batch[batch.length - 1].id;
