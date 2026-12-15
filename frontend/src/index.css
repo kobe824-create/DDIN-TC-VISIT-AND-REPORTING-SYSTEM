@@ -3218,12 +3218,16 @@ html, body, #root {
 .list-export-actions .btn { white-space: nowrap; }
 .list-export-notice { flex-basis: 100%; color: #a14032; font-size: 11px; }
 .list-export-actions.compact { justify-content: flex-end; }
+.agent-roster-download { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-roster-download .btn { white-space: nowrap; }
 .report-export-row { display: flex; justify-content: flex-end; padding: 0 0 10px; }
 .table-card-export { display: flex; justify-content: flex-end; padding: 12px 14px 0; }
 
 @media (max-width: 580px) {
   .list-export-actions { width: 100%; }
   .list-export-actions .btn { flex: 1 1 auto; }
+  .agent-roster-download { width: 100%; }
+  .agent-roster-download .btn { flex: 1 1 auto; }
 }
 
 @media (max-width: 700px) {

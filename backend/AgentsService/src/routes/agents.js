@@ -40,6 +40,30 @@ function phoneFingerprint(value) {
   return crypto.createHash('sha256').update(String(value || '').replace(/\D/g, '')).digest('hex');
 }
 
+function agentRosterCsvCell(value) {
+  let text = String(value ?? '');
+  // Keep spreadsheet programs from interpreting stored text as a formula.
+  if (/^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+async function writeCsvChunk(res, value) {
+  if (res.destroyed || res.write(value)) return;
+  await new Promise((resolve, reject) => {
+    const cleanup = () => {
+      res.off('drain', onDrain);
+      res.off('error', onError);
+      res.off('close', onClose);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onError = (error) => { cleanup(); reject(error); };
+    const onClose = () => { cleanup(); resolve(); };
+    res.once('drain', onDrain);
+    res.once('error', onError);
+    res.once('close', onClose);
+  });
+}
+
 function validatedPhone(value) {
   const phone = String(value ?? '').trim();
   const digits = phone.replace(/\D/g, '');
@@ -1327,6 +1351,76 @@ async function lockAgentMoveAndCheckPending(tx, agentId, adminOverride = null) {
   }
   return { transferIds: [], relocationIds: [] };
 }
+
+router.get('/location-roster.csv', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (req, res) => {
+  try {
+    const tcAssignments = await prisma.tcTerritoryAssignment.findMany({
+      where: {
+        isActive: true,
+        tc: { is: { role: 'TC', isActive: true } },
+        territory: { is: { type: 'DISTRICT' } },
+      },
+      select: {
+        territoryId: true,
+        tc: { select: { firstName: true, lastName: true, username: true } },
+      },
+      orderBy: [{ territoryId: 'asc' }, { tc: { firstName: 'asc' } }, { tc: { lastName: 'asc' } }],
+    });
+    const tcNamesByDistrict = new Map();
+    for (const assignment of tcAssignments) {
+      const fullName = [assignment.tc.firstName, assignment.tc.lastName].filter(Boolean).join(' ').trim() || assignment.tc.username;
+      if (!fullName) continue;
+      const names = tcNamesByDistrict.get(assignment.territoryId) || [];
+      if (!names.includes(fullName)) names.push(fullName);
+      tcNamesByDistrict.set(assignment.territoryId, names);
+    }
+
+    const headers = [
+      'Agent names', 'Agent contacts', 'Agent TCs', 'Agent province', 'Agent district',
+      'Agent sector', 'Agent cell', 'Agent village', 'Agent venue',
+    ];
+    res.status(200);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ddin-agent-location-roster-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.setHeader('Cache-Control', 'no-store');
+    await writeCsvChunk(res, `\uFEFF${headers.map(agentRosterCsvCell).join(',')}\r\n`);
+
+    let cursor;
+    while (!res.destroyed) {
+      const batch = await prisma.agent.findMany({
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        take: 500,
+        orderBy: { id: 'asc' },
+        select: {
+          id: true, name: true, phoneNumber: true, venue: true, territoryId: true,
+          territory: { select: { name: true, parent: { select: { name: true } } } },
+          sector: { select: { name: true } },
+          cell: { select: { name: true } },
+          village: { select: { name: true } },
+        },
+      });
+      if (!batch.length) break;
+      const csvRows = batch.map((agent) => [
+        agent.name,
+        agent.phoneNumber,
+        (tcNamesByDistrict.get(agent.territoryId) || []).join('; '),
+        agent.territory?.parent?.name,
+        agent.territory?.name,
+        agent.sector?.name,
+        agent.cell?.name,
+        agent.village?.name,
+        agent.venue,
+      ].map(agentRosterCsvCell).join(',')).join('\r\n');
+      await writeCsvChunk(res, `${csvRows}\r\n`);
+      cursor = batch[batch.length - 1].id;
+    }
+    if (!res.destroyed) res.end();
+  } catch (error) {
+    console.error('Agent location roster export error:', error);
+    if (res.headersSent) return res.destroy(error);
+    res.status(500).json({ error: 'Could not export the agent location roster.' });
+  }
+});
 
 router.get('/', authenticateToken, requireTerritoryAccess, async (req, res) => {
   const requestedPage = Number.parseInt(req.query.page, 10);

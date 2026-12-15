@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components';
 import { OverviewFilters } from '../components/NetworkOverview';
 import AdminAgentMoves from '../components/AdminAgentMoves';
+import AgentLocationRosterDownload from '../components/AgentLocationRosterDownload';
 import ListExportActions from '../components/ListExportActions';
 import { useAuth } from '../AuthContext';
 import { fetchAllPagedRows } from '../utils/list-export';
@@ -103,6 +104,7 @@ export default function MoolaPlusAgentList() {
       <select className="input agent-status-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} aria-label="Filter by activity status"><option value="">All activity statuses</option>{activityStatuses.map(({ name }) => <option key={name} value={name}>{name}</option>)}</select>
       <label className="agent-page-size-control"><span>Rows</span><select className="input" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} aria-label="Rows per page"><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label>
       <span className="agent-result-count">{total.toLocaleString()} agents</span>
+      <AgentLocationRosterDownload />
       <ListExportActions filename="moola-plus-agents" title="Moola Plus agents" subtitle={`${total.toLocaleString()} agents · filtered list`} columns={exportColumns} rows={agents} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/moola-plus/agents', exportParams)} />
     </section>
 

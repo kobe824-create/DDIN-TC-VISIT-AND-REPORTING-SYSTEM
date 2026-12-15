@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components';
 import { OverviewFilters } from '../components/NetworkOverview';
 import AdminAgentMoves from '../components/AdminAgentMoves';
+import AgentLocationRosterDownload from '../components/AgentLocationRosterDownload';
 import ListExportActions from '../components/ListExportActions';
 import { useAuth } from '../AuthContext';
 import MoolaPlusAgentList from './MoolaPlusAgentList';
@@ -71,6 +72,7 @@ function IremboAgentList() {
       <label className="visit-search agent-search-field"><Search size={16} /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, agent code, phone or location" aria-label="Search Irembo agents" /></label>
       <select className="input agent-status-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} aria-label="Filter by activity status"><option value="">All activity statuses</option>{activityLevels.map(({ name }) => <option value={name} key={name}>{name}</option>)}</select>
       <span className="agent-result-count">{total.toLocaleString()} agents</span>
+      <AgentLocationRosterDownload />
       <ListExportActions filename="irembo-agents" title="Irembo agents" subtitle={`${total.toLocaleString()} agents · filtered list`} columns={exportColumns} rows={agents} disabled={loading || Boolean(error) || !total} loadRows={() => fetchAllPagedRows(api, '/api/v1/reports/irembo/agents', exportParams)} />
     </section>
     {error && <ErrorState message={error} onRetry={() => setRetryKey((value) => value + 1)} />}
