@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, BadgeCheck, Camera, Clock3, FileText, MapPin, Navigation, Printer, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, BadgeCheck, Camera, Clock3, Eye, FileText, MapPin, Navigation, Printer, ShieldAlert } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
 import PageHeader from '../components/PageHeader';
