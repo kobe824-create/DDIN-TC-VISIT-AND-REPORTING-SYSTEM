@@ -1634,6 +1634,7 @@ body, .app-shell, .app-main { color: var(--ink); background: var(--canvas); }
 .visit-agent-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-bottom: 5px; }
 .visit-agent-id { color: #778196; font-size: 10px; font-weight: 650; letter-spacing: .045em; }
 .visit-agent-overdue { color: #795937; font-size: 10px; font-weight: 600; }
+.visit-agent-demo { padding: 3px 7px; border-radius: 5px; color: #315e89; background: #eaf3fb; font-size: 10px; font-weight: 700; letter-spacing: .025em; }
 .visit-agent-card h3 { margin: 0; color: #29354e; font-size: 16px; font-weight: 650; letter-spacing: -.012em; }
 .visit-agent-business { margin: 3px 0 0; color: #59657c; font-size: 13px; }
 .visit-agent-location { display: flex; align-items: flex-start; gap: 6px; margin-top: 9px; color: #778196; font-size: 11px; line-height: 1.45; }

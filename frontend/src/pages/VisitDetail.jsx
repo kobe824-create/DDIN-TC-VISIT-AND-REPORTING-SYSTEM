@@ -45,8 +45,9 @@ export default function VisitDetail() {
   if (error || !visit) return <ErrorState message={error || 'Visit not found.'} onRetry={loadVisit} />;
 
   const evidence = visit.photos?.[0];
+  const demoVisit = visit.locationMethod === 'DEMO' || visit.agent?.isDemo;
   const verified = visit.locationStatus === 'VERIFIED';
-  const canReviewLocation = ['ADMIN', 'MANAGER'].includes(user?.role?.toUpperCase()) && visit.visitStatus === 'FLAGGED' && !visit.locationReviewedAt;
+  const canReviewLocation = !demoVisit && ['ADMIN', 'MANAGER'].includes(user?.role?.toUpperCase()) && visit.visitStatus === 'FLAGGED' && !visit.locationReviewedAt;
   const submitLocationReview = async (decision) => {
     if (!reviewNote.trim()) { setReviewError('Add a short reason for this location decision.'); return; }
     setReviewBusy(true); setReviewError('');
@@ -65,7 +66,7 @@ export default function VisitDetail() {
 
   return <div className="visit-detail-page page">
     <PageHeader title={visit.visitId || 'Visit record'} subtitle="Verified field visit record and submitted evidence." breadcrumbs={[{ label: 'Visits', href: '/visits' }, { label: visit.visitId || 'Visit' }]} actions={<div className="page-header-actions"><button className="btn btn-secondary" onClick={() => navigate('/visits')}><ArrowLeft size={16} />Back to visits</button><button className="btn btn-primary" onClick={() => window.print()}><Printer size={15} />Export PDF</button><StatusBadge status={visit.visitStatus} /></div>} />
-    {visit.countsForMetrics === false && <div className="metric-exclusion-banner" role="note"><Clock3 size={16} /><span>This follow-up remains in visit history but does not affect coverage or performance metrics. Only one visit per agent in a rolling three-month period is counted.</span></div>}
+    {visit.countsForMetrics === false && <div className="metric-exclusion-banner" role="note"><Clock3 size={16} /><span>{demoVisit ? 'Demo visit: GPS was intentionally skipped. This demo agent and visit never affect territory, coverage or performance totals.' : 'This follow-up remains in visit history but does not affect coverage or performance metrics. Only one visit per agent in a rolling three-month period is counted.'}</span></div>}
     <section className="visit-summary surface-card">
       <div className="visit-summary-main"><span className="summary-agent-avatar">{(visit.agent?.name || visit.externalAgentName || 'A').slice(0, 1).toUpperCase()}</span><div><span className="section-kicker">{visit.network === 'MOOLA_PLUS' ? 'MOOLA PLUS AGENT VISIT' : 'IREMBO AGENT VISIT'}</span><h2>{visit.agent?.name || visit.externalAgentName || 'Unknown agent'}</h2><p>{visit.agent?.businessName || (visit.network === 'MOOLA_PLUS' ? 'Moola Plus agent' : 'Independent agent')} <span>·</span> {visit.agent?.agentId || visit.externalAgentCode || 'Agent ID unavailable'}</p></div></div>
       <div className="summary-meta"><span>Territory</span><strong>{visit.territory?.name || visit.agent?.territory?.name || '—'}</strong></div>
@@ -76,7 +77,7 @@ export default function VisitDetail() {
     <section className="visit-detail-grid">
       <div className="visit-detail-main">
         <article className="surface-card detail-panel">
-          <div className="detail-panel-heading"><span className="detail-icon gps-icon"><Navigation size={17} /></span><div><h3>Location verification</h3><p>{visit.locationMethod === 'MANUAL_EVIDENCE' ? 'Manual evidence submitted for human review' : 'GPS reading captured at check-in'}</p></div><span className={`verification-status ${verified || visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? 'good' : 'review'}`}>{verified || visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? <BadgeCheck size={14} /> : <ShieldAlert size={14} />}{verified ? 'Verified' : visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? 'Approved' : 'Review required'}</span></div>
+          <div className="detail-panel-heading"><span className="detail-icon gps-icon"><Navigation size={17} /></span><div><h3>Location verification</h3><p>{demoVisit ? 'Demo check-in; GPS intentionally skipped' : visit.locationMethod === 'MANUAL_EVIDENCE' ? 'Manual evidence submitted for human review' : 'GPS reading captured at check-in'}</p></div><span className={`verification-status ${verified || visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? 'good' : 'review'}`}>{demoVisit ? <Eye size={14} /> : verified || visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? <BadgeCheck size={14} /> : <ShieldAlert size={14} />}{demoVisit ? 'Demo' : verified ? 'Verified' : visit.locationStatus === 'MANUAL_REVIEW_APPROVED' ? 'Approved' : 'Review required'}</span></div>
           <div className="gps-metrics"><div><span>Distance to agent</span><strong>{visit.distanceMeters == null ? '—' : <>{Math.round(visit.distanceMeters)} <small>m</small></>}</strong></div><div><span>GPS accuracy</span><strong>{visit.gpsAccuracyMeters == null ? '—' : <>±{Math.round(visit.gpsAccuracyMeters)} <small>m</small></>}</strong></div><div><span>Location status</span><StatusBadge status={visit.locationStatus} /></div></div>
           <div className="coordinate-grid"><div><span>TC coordinates</span><code>{coordinate(visit.tcLatitude)}, {coordinate(visit.tcLongitude)}</code></div><div><span>Registered agent coordinates</span><code>{coordinate(visit.agentLatitude)}, {coordinate(visit.agentLongitude)}</code></div></div>
           {visit.locationReviewNote && <div className="request-reason visit-location-review-note"><small>{visit.locationReviewedAt ? 'ADMIN REVIEW NOTE' : 'LOCATION NOTE'}</small><p>{visit.locationReviewNote}</p></div>}

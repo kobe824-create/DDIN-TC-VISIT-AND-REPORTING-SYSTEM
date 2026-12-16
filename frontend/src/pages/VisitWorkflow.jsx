@@ -102,6 +102,7 @@ export default function VisitWorkflow() {
   const [currentStep, setCurrentStep] = useState(0);
   const [error, setError] = useState(null);
   const [agents, setAgents] = useState([]);
+  const [territoryAgentCount, setTerritoryAgentCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [agentsLoading, setAgentsLoading] = useState(true);
   const [agentTotal, setAgentTotal] = useState(0);
@@ -346,6 +347,7 @@ export default function VisitWorkflow() {
           });
           setAgents(mapped);
           setAgentTotal(data.total || 0);
+          setTerritoryAgentCount(data.total || 0);
           setAgentPages(data.pages || 0);
           setAgentPage(data.page || 1);
           return;
@@ -353,6 +355,7 @@ export default function VisitWorkflow() {
         const { data } = await api.get('/api/v1/agents', {
           params: {
             page: agentPage, limit: agentPageSize, search: searchQuery.trim() || undefined,
+            includeDemoAgents: 'true',
             ...(selectedPlan ? { planId: selectedPlan.id } : {
               territoryId: workTerritoryId || undefined,
               sectorIds: workSectorIds.length ? workSectorIds : undefined,
@@ -366,6 +369,7 @@ export default function VisitWorkflow() {
         if (controller.signal.aborted) return;
         setAgents(data.data || []);
         setAgentTotal(data.total ?? data.data?.length ?? 0);
+        setTerritoryAgentCount(data.summary?.total ?? data.total ?? data.data?.length ?? 0);
         setAgentPages(data.pages ?? 0);
         setAgentPage(data.page ?? agentPage);
       } catch (err) {
@@ -403,6 +407,7 @@ export default function VisitWorkflow() {
           const start = (page - 1) * agentPageSize;
           setAgents(filtered.slice(start, start + agentPageSize));
           setAgentTotal(filtered.length);
+          setTerritoryAgentCount(filtered.filter((agent) => !agent.isDemo).length);
           setAgentPages(pages);
           setAgentPage(page);
           setRadiusMeters(Number(pack.radiusMeters) || 100);
@@ -642,7 +647,8 @@ export default function VisitWorkflow() {
         setError(null);
       } catch (err) {
         if (!err.response && (err.message === 'OFFLINE' || !navigator.onLine)) {
-          if (isMoolaPlus) setError('Moola Plus location capture needs a live connection so the saved coordinates can be verified. Reconnect and retry.');
+          if (selectedAgent.isDemo) setError('Demo location details need a live connection to save. Reconnect and retry.');
+          else if (isMoolaPlus) setError('Moola Plus location capture needs a live connection so the saved coordinates can be verified. Reconnect and retry.');
           else if (capturedLocation.accuracy > 20) setError('GPS accuracy must be 20 m or better. Move to an open area and capture again.');
           else {
             setSelectedAgent({
@@ -657,6 +663,12 @@ export default function VisitWorkflow() {
         } else setError(err.response?.data?.error || 'Could not save the agent location. Try again in an open area.');
       } finally { setLocationCaptureLoading(false); }
     };
+    if (selectedAgent.isDemo) {
+      setLocationCaptureLoading(true);
+      setError(null);
+      void saveLocation(locationAssignment);
+      return;
+    }
     if (selectedAgent.firstVisitLocationCapturedAt && !needsLocationCapture) {
       if (selectedAgent.registeredLatitude == null || selectedAgent.registeredLongitude == null || selectedAgent.gpsAccuracy == null) {
         setError('The saved location is incomplete. Ask a manager to correct the agent record.');
@@ -681,6 +693,7 @@ export default function VisitWorkflow() {
 
   const handleCheckIn = async () => {
     const stableId = clientVisitId || makeClientVisitId();
+    const demoCheckIn = Boolean(selectedAgent.isDemo);
     let coordinates = null;
     let knownLocation = selectedAgent.pendingLocation || {
       latitude: selectedAgent.registeredLatitude,
@@ -691,7 +704,8 @@ export default function VisitWorkflow() {
     setGpsStatus('acquiring');
     setError(null);
     try {
-      const position = await acquireBestLocation();
+      if (demoCheckIn && !navigator.onLine) throw new Error('Demo check-ins need a live connection. Reconnect and retry.');
+      const position = demoCheckIn ? null : await acquireBestLocation();
       coordinates = position ? {
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
@@ -704,30 +718,30 @@ export default function VisitWorkflow() {
         longitude: selectedAgent.registeredLongitude,
         accuracy: selectedAgent.gpsAccuracy,
       };
-      if (!coordinates) throw new Error('Capture a fresh GPS reading before checking in.');
-      if (!knownLocation || knownLocation.latitude == null || knownLocation.longitude == null || !selectedAgent.locationVerified) {
-        throw new Error('Save and verify the agent’s coordinates before check-in. On a first visit, capture the agent’s location while you are there.');
-      }
-      if (coordinates.accuracy > 50) throw new Error(`GPS accuracy is ±${Math.round(coordinates.accuracy)} m. A reading of 50 m or better is required to check in.`);
-      const localDistance = !coordinates || knownLocation.latitude == null || knownLocation.longitude == null
-        ? null : distanceMeters(coordinates, { latitude: knownLocation.latitude, longitude: knownLocation.longitude });
-      const localLocationStatus = !coordinates || coordinates.accuracy > 50
-        ? 'LOW_ACCURACY'
-        : localDistance > radiusMeters ? 'OUTSIDE_RADIUS' : 'VERIFIED';
-      if (localLocationStatus !== 'VERIFIED') {
-        throw new Error(localLocationStatus === 'OUTSIDE_RADIUS'
-          ? `You are ${Math.round(localDistance)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.`
-          : `GPS accuracy is too low (±${Math.round(coordinates.accuracy)} m). Get a clearer reading before checking in.`);
+      let localDistance = null;
+      let localLocationStatus = 'DEMO';
+      if (!demoCheckIn) {
+        if (!coordinates) throw new Error('Capture a fresh GPS reading before checking in.');
+        if (!knownLocation || knownLocation.latitude == null || knownLocation.longitude == null || !selectedAgent.locationVerified) {
+          throw new Error('Save and verify the agent’s coordinates before check-in. On a first visit, capture the agent’s location while you are there.');
+        }
+        if (coordinates.accuracy > 50) throw new Error(`GPS accuracy is ±${Math.round(coordinates.accuracy)} m. A reading of 50 m or better is required to check in.`);
+        localDistance = distanceMeters(coordinates, { latitude: knownLocation.latitude, longitude: knownLocation.longitude });
+        localLocationStatus = localDistance > radiusMeters ? 'OUTSIDE_RADIUS' : 'VERIFIED';
+        if (localLocationStatus !== 'VERIFIED') {
+          throw new Error(`You are ${Math.round(localDistance)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.`);
+        }
       }
       const localGpsData = {
         distance: localDistance == null ? null : Math.round(localDistance),
         radius: radiusMeters,
         accuracy: coordinates ? Math.round(coordinates.accuracy) : null,
         locationStatus: localLocationStatus,
-        locationMethod: 'GPS',
+        locationMethod: demoCheckIn ? 'DEMO' : 'GPS',
         publicId: stableId,
       };
       const startLocally = async () => {
+        if (demoCheckIn) throw new Error('Demo check-ins need a live connection. Reconnect and retry.');
         if (!knownLocation || knownLocation.latitude == null || knownLocation.longitude == null) throw new Error('Capture the agent’s GPS location before starting this visit.');
         if (!selectedAgent.firstVisitCompletedAt && !String(selectedAgent.venue || '').trim()) throw new Error('Record the agent’s venue before starting the first visit.');
         if (!selectedAgent.firstVisitCompletedAt && !selectedAgent.firstVisitLocationCapturedAt && !selectedAgent.pendingLocation) throw new Error('Complete the first-visit district, sector, cell, village and GPS capture before starting this visit.');
@@ -736,13 +750,13 @@ export default function VisitWorkflow() {
         setClientVisitId(id);
         setVisitId(id);
         setOfflineVisit(true);
-        setLocationMethod('GPS');
+        setLocationMethod(demoCheckIn ? 'DEMO' : 'GPS');
         setCheckInCoordinates(coordinates);
         setGpsData(localGpsData);
         setMetricEligible(null);
         setGpsStatus('success');
         setCurrentStep(2);
-        await persistDraft({ clientVisitId: id, serverVisitId: null, selectedAgent, checkInCoordinates: coordinates, gpsData: localGpsData, locationMethod: 'GPS', currentStep: 2 });
+        await persistDraft({ clientVisitId: id, serverVisitId: null, selectedAgent, checkInCoordinates: coordinates, gpsData: localGpsData, locationMethod: demoCheckIn ? 'DEMO' : 'GPS', currentStep: 2 });
       };
       if (!navigator.onLine) {
         if (isMoolaPlus) throw new Error('Moola Plus visits need a live connection to check the upstream agent registry.');
@@ -762,7 +776,7 @@ export default function VisitWorkflow() {
           sectorId: firstVisitFields.sectorId, cellId: firstVisitFields.cellId, villageId: firstVisitFields.villageId,
           venue: firstVisitFields.venue,
         } : { agentId: selectedAgent.id }),
-        locationMethod: 'GPS',
+        locationMethod: demoCheckIn ? 'DEMO' : 'GPS',
         ...(coordinates ? { tcLatitude: coordinates.latitude, tcLongitude: coordinates.longitude, gpsAccuracyMeters: coordinates.accuracy } : {}),
       };
       const { data: visit } = isMoolaPlus
@@ -779,15 +793,18 @@ export default function VisitWorkflow() {
       setClientVisitId(stableId);
       setVisitId(visit.id);
       setOfflineVisit(false);
-      setLocationMethod('GPS');
+      setLocationMethod(demoCheckIn ? 'DEMO' : 'GPS');
       setCheckInCoordinates(coordinates);
       setGpsData(nextGpsData);
-      setMetricEligible(visit.visitStatus === 'FLAGGED' ? false : null);
+      setMetricEligible(demoCheckIn || visit.visitStatus === 'FLAGGED' ? false : null);
       setGpsStatus('success');
       setCurrentStep(2);
-      await persistDraft({ clientVisitId: stableId, serverVisitId: visit.id, selectedAgent: checkInAgent, checkInCoordinates: coordinates, gpsData: nextGpsData, locationMethod: 'GPS', currentStep: 2 });
+      await persistDraft({ clientVisitId: stableId, serverVisitId: visit.id, selectedAgent: checkInAgent, checkInCoordinates: coordinates, gpsData: nextGpsData, locationMethod: demoCheckIn ? 'DEMO' : 'GPS', currentStep: 2 });
     } catch (err) {
-      if (!err.response && (!navigator.onLine || err.message === 'Network Error')) {
+      if (demoCheckIn && (!navigator.onLine || err.message === 'Network Error')) {
+        setGpsStatus('error');
+        setError('Demo check-ins need a live connection to the server. Reconnect and retry.');
+      } else if (!err.response && (!navigator.onLine || err.message === 'Network Error')) {
         if (isMoolaPlus) {
           setGpsStatus('error');
           setError('The DDIN registry could not be reached. Retry when the service is available.');
@@ -1176,7 +1193,7 @@ export default function VisitWorkflow() {
           </section>
           <div className="visit-agent-list-heading">
             <div><h2>Choose the agent you are visiting</h2><p>{isMoolaPlus ? 'Select a Moola Plus agent to start a visit.' : 'Select an active agent to start the visit record.'}</p></div>
-            <span>{agentsLoading ? 'Loading agents' : `${agentTotal} ${agentTotal === 1 ? 'agent' : 'agents'}`}</span>
+            <span>{agentsLoading ? 'Loading agents' : `${territoryAgentCount} ${territoryAgentCount === 1 ? 'agent' : 'agents'}`}</span>
           </div>
           <label className="visit-agent-search">
             <Search aria-hidden="true" />
@@ -1200,6 +1217,7 @@ export default function VisitWorkflow() {
                 <div className="visit-agent-card-main">
                   <div className="visit-agent-card-meta">
                     <span className="visit-agent-id">{agent.agentId}</span>
+                    {agent.isDemo && <span className="visit-agent-demo">DEMO · excluded from totals</span>}
                     {coverageIsActive(agent) && <span className="visit-agent-covered"><Check size={14} aria-hidden="true" />Visited in this 3-month period</span>}
                     {agent.overdue && <span className="visit-agent-overdue">Visit overdue</span>}
                     {agent.transfers?.some((transfer) => transfer.status === 'PENDING') && <span className="visit-agent-overdue">Incoming transfer</span>}
@@ -1240,6 +1258,7 @@ export default function VisitWorkflow() {
           <div className="bg-gray-50 p-4 rounded-md border border-gray-200">
             <h3 className="font-semibold text-lg">{selectedAgent.name}</h3>
             <p className="text-gray-600">{selectedAgent.businessName || 'Independent agent'}</p>
+            {selectedAgent.isDemo && <p className="mt-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">Demo agent: GPS is skipped for check-in. The location capture step stays available, and this agent and its visits are excluded from territory and performance totals.</p>}
             {selectedAgent.phoneNumber && <p className="visit-agent-phone"><Phone size={15} aria-hidden="true" /><a href={`tel:${selectedAgent.phoneNumber.replace(/[^\d+]/g, '')}`}>Call {selectedAgent.phoneNumber}</a></p>}
             <p className="text-sm text-gray-500 mt-1 flex items-center"><MapPin className="w-4 h-4 mr-1"/> {selectedAgent.address}</p>
           </div>
@@ -1268,7 +1287,7 @@ export default function VisitWorkflow() {
                 <div>
                   <span className="first-visit-location-kicker">{transferNeedsLocationCapture ? 'TRANSFER LOCATION CHECK' : relocationNeedsLocationCapture ? 'RELOCATED AGENT LOCATION CHECK' : 'ONE-TIME FIELD RECORD'}</span>
                   <h3>{transferNeedsLocationCapture ? 'Record the agent’s location in your district' : relocationNeedsLocationCapture ? 'Verify the agent’s new location' : 'Set the agent’s first-visit location'}</h3>
-                  <p>{transferNeedsLocationCapture ? 'The transfer is accepted. Choose the agent’s current sector, cell and village, enter the venue, and capture a fresh GPS location while you are with them.' : relocationNeedsLocationCapture ? 'This agent has moved. Confirm the sector, cell and village, update the venue if needed, then capture a fresh GPS location during this visit before check-in.' : 'Choose a saved cell or village, enter the agent’s venue, then capture the location. New areas are saved under the selected parent when GPS is captured; the territory and GPS are then locked.'}</p>
+                  <p>{selectedAgent.isDemo ? 'Choose the district, sector, cell and village, then capture the agent’s location details. For this demo agent, those details can be saved without GPS; check-in remains available if you skip this step.' : transferNeedsLocationCapture ? 'The transfer is accepted. Choose the agent’s current sector, cell and village, enter the venue, and capture a fresh GPS location while you are with them.' : relocationNeedsLocationCapture ? 'This agent has moved. Confirm the sector, cell and village, update the venue if needed, then capture a fresh GPS location during this visit before check-in.' : 'Choose a saved cell or village, enter the agent’s venue, then capture the location. New areas are saved under the selected parent when GPS is captured; the territory and GPS are then locked.'}</p>
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -1304,7 +1323,7 @@ export default function VisitWorkflow() {
               {selectedAgent.firstVisitLocationCapturedAt && !needsLocationCapture ? <><p className="mt-3 text-sm font-medium text-green-800">The territory and GPS capture are locked.</p><button onClick={captureAgentLocation} disabled={locationCaptureLoading || selectedAgent.firstVisitCompletedAt || !firstVisitFields.venue.trim() || firstVisitFields.venue.trim() === String(selectedAgent.venue || '').trim()} className="btn btn-secondary mt-3 w-full justify-center disabled:opacity-50" type="button">
                 <MapPin size={17} />{locationCaptureLoading ? 'Saving venue…' : 'Save venue'}
               </button></> : <button onClick={captureAgentLocation} disabled={locationCaptureLoading || !locationSector || !firstVisitFields.cellId || !firstVisitFields.villageId || !firstVisitFields.venue.trim()} className="btn btn-primary mt-4 w-full justify-center disabled:opacity-50" type="button">
-                <MapPin size={17} />{locationCaptureLoading ? 'Capturing precise location…' : transferNeedsLocationCapture ? 'Capture new transfer location' : relocationNeedsLocationCapture ? 'Capture relocated location' : 'Capture first-visit location'}
+                <MapPin size={17} />{locationCaptureLoading ? (selectedAgent.isDemo ? 'Saving location details…' : 'Capturing precise location…') : transferNeedsLocationCapture ? 'Capture new transfer location' : relocationNeedsLocationCapture ? 'Capture relocated location' : 'Capture first-visit location'}
               </button>}
               {!selectedAgent.firstVisitLocationCapturedAt && !selectedAgent.transfers?.some((transfer) => transfer.status === 'PENDING') && !selectedAgent.transferRequest && <div className="mt-4 border-t border-[#e5e8ef] pt-3">
                 <button type="button" className="text-sm font-semibold text-[#202a4e] underline" onClick={openTransferPanel}>The agent moved to another district?</button>
@@ -1337,7 +1356,7 @@ export default function VisitWorkflow() {
             )}
             {gpsStatus === 'acquiring' && (
               <div className="bg-blue-50 text-blue-700 p-4 rounded-md flex items-center border border-blue-200">
-                <RefreshCw className="w-5 h-5 mr-3 animate-spin" /> Locating you...
+                <RefreshCw className="w-5 h-5 mr-3 animate-spin" /> {selectedAgent.isDemo ? 'Starting the demo check-in…' : 'Locating you...'}
               </div>
             )}
             {gpsStatus === 'success' && gpsData && gpsData.locationStatus === 'VERIFIED' && (
@@ -1346,12 +1365,20 @@ export default function VisitWorkflow() {
                 <div>GPS verified — {gpsData.distance}m from the saved agent location (within {gpsData.radius}m radius).</div>
               </div>
             )}
+            {gpsStatus === 'success' && gpsData?.locationStatus === 'DEMO' && (
+              <div className="bg-blue-50 text-blue-800 p-4 rounded-md flex items-start border border-blue-200">
+                <CheckCircle className="w-5 h-5 mr-3 mt-0.5 flex-shrink-0" />
+                <div>Demo check-in completed without GPS. This demo visit will not affect territory, coverage or performance totals.</div>
+              </div>
+            )}
             {gpsStatus === 'success' && gpsData && (
               <div className={`metric-eligibility-note ${metricEligible === false ? 'is-excluded' : ''}`} role="status">
                 {metricEligible === null
                   ? offlineVisit ? 'Saved offline. The server will determine metric eligibility after this visit syncs and is completed.' : 'Coverage eligibility is calculated when the visit is completed.'
                   : metricEligible
                     ? 'This visit is eligible for the agent’s current three-month metric window. Coverage and activity charts include it after completion.'
+                    : selectedAgent.isDemo
+                      ? 'Demo visit: GPS was skipped, and this demo agent and visit do not affect territory, coverage or performance totals.'
                     : locationMethod === 'MANUAL_EVIDENCE' || gpsData.locationStatus !== 'VERIFIED'
                       ? 'This visit is held for location review and will not count unless an administrator approves it.'
                       : 'This repeat visit stays in visit history but does not affect coverage or performance metrics.'}
@@ -1360,14 +1387,14 @@ export default function VisitWorkflow() {
 
             <button
               onClick={() => handleCheckIn()}
-              disabled={checkInLoading || waitingForTransferReview || Boolean(isMoolaPlus && selectedAgent.moolaPendingRelocation) || gpsStatus === 'success' || (isMoolaPlus ? !(firstVisitFields.territoryId || workTerritoryId) || !moolaLocationReady : selectedAgent.registeredLatitude == null || selectedAgent.registeredLongitude == null || (!selectedAgent.locationVerified && !selectedAgent.pendingLocation) || (!selectedAgent.firstVisitCompletedAt && !selectedAgent.firstVisitLocationCapturedAt && !selectedAgent.pendingLocation))}
+              disabled={checkInLoading || waitingForTransferReview || Boolean(isMoolaPlus && selectedAgent.moolaPendingRelocation) || gpsStatus === 'success' || (isMoolaPlus ? !(firstVisitFields.territoryId || workTerritoryId) || !moolaLocationReady : !selectedAgent.isDemo && (selectedAgent.registeredLatitude == null || selectedAgent.registeredLongitude == null || (!selectedAgent.locationVerified && !selectedAgent.pendingLocation) || (!selectedAgent.firstVisitCompletedAt && !selectedAgent.firstVisitLocationCapturedAt && !selectedAgent.pendingLocation)))}
               className="btn btn-primary w-full justify-center py-4 text-base disabled:opacity-50"
             >
               <MapPin className="w-6 h-6 mr-2" />
               {checkInLoading ? 'Checking in...' : (gpsStatus === 'success' ? 'Checked In' : 'Check In')}
             </button>
             {error && currentStep === 1 && <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-md" role="alert">{error}</div>}
-            <p className="metric-policy-note">A check-in needs a fresh GPS reading inside the administrator’s radius around the agent’s saved coordinates. The visit cannot continue without that verification.</p>
+            <p className="metric-policy-note">{selectedAgent.isDemo ? 'This demo agent can check in without GPS. For regular agents, check-in still requires a fresh GPS reading inside the administrator’s radius.' : 'A check-in needs a fresh GPS reading inside the administrator’s radius around the agent’s saved coordinates. The visit cannot continue without that verification.'}</p>
             <p className="metric-policy-note">You can record repeat visits. Only one visit per agent in a rolling three-month period counts toward coverage and performance metrics.</p>
           </div>}
         </div>
@@ -1378,7 +1405,7 @@ export default function VisitWorkflow() {
         <div className="visit-workflow-step camera-capture-step">
           {gpsData && (
             <div className={`camera-location-status ${gpsData.locationStatus === 'VERIFIED' ? 'is-verified' : 'is-review'}`}>
-              <span>Location status</span><strong>{gpsData.locationStatus === 'VERIFIED' ? 'Verified' : 'Review required'}</strong><small>{gpsData.distance == null ? 'No check-in GPS reading' : `${gpsData.distance} m from registered location`}</small>
+              <span>Location status</span><strong>{gpsData.locationStatus === 'DEMO' ? 'Demo · GPS skipped' : gpsData.locationStatus === 'VERIFIED' ? 'Verified' : 'Review required'}</strong><small>{gpsData.locationStatus === 'DEMO' ? 'Excluded from coverage and performance totals' : gpsData.distance == null ? 'No check-in GPS reading' : `${gpsData.distance} m from registered location`}</small>
             </div>
           )}
 
@@ -1483,8 +1510,8 @@ export default function VisitWorkflow() {
             </div>
             <div className="flex justify-between border-b pb-2">
               <span className="text-gray-600">GPS Status</span>
-              <span className={`font-medium ${gpsData?.distance <= gpsData?.radius ? 'text-green-600' : 'text-amber-600'}`}>
-                {gpsData?.distance <= gpsData?.radius ? 'Verified' : 'Flagged'} ({gpsData?.distance}m)
+              <span className={`font-medium ${selectedAgent?.isDemo ? 'text-blue-700' : gpsData?.distance <= gpsData?.radius ? 'text-green-600' : 'text-amber-600'}`}>
+                {selectedAgent?.isDemo ? 'Demo · GPS skipped' : gpsData?.distance <= gpsData?.radius ? 'Verified' : `Flagged (${gpsData?.distance}m)`}
               </span>
             </div>
             <div className="space-y-2 border-b pb-3">

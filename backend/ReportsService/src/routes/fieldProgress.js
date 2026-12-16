@@ -149,7 +149,7 @@ async function combinedPlanningRoster(user, districts, { allowLocalIremboFallbac
 async function planningRoster(network, user, districts) {
   if (network === 'COMBINED') return combinedPlanningRoster(user, districts);
   if (network === 'MOOLA_PLUS') return moolaPlanningRoster(user, districts);
-  return prisma.agent.findMany({ where: { territoryId: { in: districts.map(({ id }) => id) }, status: 'ACTIVE', isOnHold: false }, select: { id: true, agentId: true, name: true, territoryId: true, sectorId: true, cellId: true, villageId: true } });
+  return prisma.agent.findMany({ where: { territoryId: { in: districts.map(({ id }) => id) }, status: 'ACTIVE', isOnHold: false, isDemo: false }, select: { id: true, agentId: true, name: true, territoryId: true, sectorId: true, cellId: true, villageId: true } });
 }
 
 function planningVisitIndex(agents, network) {

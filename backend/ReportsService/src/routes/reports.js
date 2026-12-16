@@ -647,7 +647,7 @@ async function allowedNetworkDistricts(user) {
   }
   if (user.role === 'CHAMPION') {
     const assignedDistricts = await prisma.agent.findMany({
-      where: { championId: user.id, territory: { is: { type: 'DISTRICT', isActive: true } } },
+      where: { championId: user.id, isDemo: false, territory: { is: { type: 'DISTRICT', isActive: true } } },
       select: { territoryId: true, territory: { select: { name: true } } },
       distinct: ['territoryId'],
     });
@@ -679,14 +679,14 @@ async function enrichIremboTerritories(agents) {
     const rows = await prisma.agent.findMany({
       // Match the external Irembo roster case-insensitively so saved venue and
       // movement state still joins to its local agent record when casing differs.
-      where: { agentId: { in: codes.slice(start, start + 500), mode: 'insensitive' } },
+      where: { agentId: { in: codes.slice(start, start + 500), mode: 'insensitive' }, isDemo: false },
       select: localSelect,
     });
     for (const row of rows) localRowsById.set(row.id, row);
   }
   for (let start = 0; start < phoneSuffixes.length; start += 100) {
     const rows = await prisma.agent.findMany({
-      where: { OR: phoneSuffixes.slice(start, start + 100).map((suffix) => ({ phoneNumber: { endsWith: suffix } })) },
+      where: { isDemo: false, OR: phoneSuffixes.slice(start, start + 100).map((suffix) => ({ phoneNumber: { endsWith: suffix } })) },
       select: localSelect,
     });
     for (const row of rows) localRowsById.set(row.id, row);
@@ -1570,8 +1570,8 @@ router.get('/dashboard', authenticateToken, requireRole('ADMIN', 'MANAGER', 'TC'
   try {
     const scope = await visitScope(req.user);
     const agentScope = req.user.role === 'TC'
-      ? { territoryId: scope.territoryId, isOnHold: false }
-      : req.user.role === 'CHAMPION' ? { championId: req.user.id, isOnHold: false } : { isOnHold: false };
+      ? { territoryId: scope.territoryId, isOnHold: false, isDemo: false }
+      : req.user.role === 'CHAMPION' ? { championId: req.user.id, isOnHold: false, isDemo: false } : { isOnHold: false, isDemo: false };
     const todayKey = kigaliDateKey(new Date());
     const selected = selectedDateWindow(String(req.query.fromDate || ''), String(req.query.toDate || ''), todayKey);
     if (selected.error) return res.status(400).json({ error: selected.error });
@@ -1992,7 +1992,7 @@ router.get('/movements', authenticateToken, requireRole('ADMIN'), async (req, re
       const allProgressTerritoryIds = [...new Set(progressAssignments.map(({ territoryId }) => territoryId))];
       if (allProgressTerritoryIds.length) {
         const localProgressRoster = await prisma.agent.findMany({
-          where: { territoryId: { in: allProgressTerritoryIds }, status: 'ACTIVE', isOnHold: false },
+          where: { territoryId: { in: allProgressTerritoryIds }, status: 'ACTIVE', isOnHold: false, isDemo: false },
           select: { id: true, agentId: true, venue: true, territory: { select: { name: true } } },
         });
         for (const agent of localProgressRoster) addRosterAgent(agent.territory?.name, agent.agentId, agent.venue, agent.id);
@@ -2337,7 +2337,7 @@ router.get('/coverage', authenticateToken, requireRole('ADMIN', 'MANAGER', 'TC',
       const assignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId: req.user.id, isActive: true }, select: { territoryId: true } });
       territories = await prisma.territory.findMany({ where: { id: { in: assignments.map(({ territoryId: id }) => id) }, ...(territoryId ? { id: territoryId } : {}) } });
     } else if (req.user.role === 'CHAMPION') {
-      const agents = await prisma.agent.findMany({ where: { championId: req.user.id, sectorId: { not: null } }, select: { sectorId: true }, distinct: ['sectorId'] });
+      const agents = await prisma.agent.findMany({ where: { championId: req.user.id, sectorId: { not: null }, isDemo: false }, select: { sectorId: true }, distinct: ['sectorId'] });
       territories = await prisma.territory.findMany({ where: { id: { in: agents.map(({ sectorId }) => sectorId) }, type: 'SECTOR', ...(territoryId ? { id: territoryId } : {}) } });
     } else {
       territories = await prisma.territory.findMany({ where: { type: 'DISTRICT', ...(territoryId ? { id: territoryId } : {}) } });
@@ -2346,8 +2346,8 @@ router.get('/coverage', authenticateToken, requireRole('ADMIN', 'MANAGER', 'TC',
     const results = [];
     for (const territory of territories) {
       const agentWhere = req.user.role === 'CHAMPION'
-        ? { sectorId: territory.id, championId: req.user.id, status: 'ACTIVE', isOnHold: false }
-        : { territoryId: territory.id, status: 'ACTIVE', isOnHold: false };
+        ? { sectorId: territory.id, championId: req.user.id, status: 'ACTIVE', isOnHold: false, isDemo: false }
+        : { territoryId: territory.id, status: 'ACTIVE', isOnHold: false, isDemo: false };
       const visitWhere = req.user.role === 'CHAMPION'
         ? { countsForMetrics: true, visitStatus: { in: ['COMPLETED', 'FLAGGED'] }, agent: { sectorId: territory.id, championId: req.user.id }, ...(visitDate ? { visitDate } : {}) }
         : { countsForMetrics: true, visitStatus: { in: ['COMPLETED', 'FLAGGED'] }, territoryId: territory.id, ...(visitDate ? { visitDate } : {}) };
@@ -2405,7 +2405,7 @@ async function getLocalIremboPlanningAgents(user) {
   }
   const agents = await prisma.agent.findMany({
     where: {
-      status: 'ACTIVE', isOnHold: false,
+      status: 'ACTIVE', isOnHold: false, isDemo: false,
       territory: { is: { type: 'DISTRICT', isActive: true } },
       ...assignmentScope,
     },

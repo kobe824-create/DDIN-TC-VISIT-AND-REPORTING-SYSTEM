@@ -53,11 +53,13 @@ enum LocationStatus {
   OUTSIDE_RADIUS
   LOW_ACCURACY
   MANUAL_REVIEW_APPROVED
+  DEMO
 }
 
 enum LocationMethod {
   GPS
   MANUAL_EVIDENCE
+  DEMO
 }
 
 enum VisitPlanPeriod {
@@ -211,6 +213,7 @@ model Agent {
   champion                     User?                    @relation("AgentChampion", fields: [championId], references: [id])
   status                       AgentStatus              @default(ACTIVE)
   isOnHold                     Boolean                  @default(false)
+  isDemo                       Boolean                  @default(false)
   registeredLatitude           Float?
   registeredLongitude          Float?
   gpsAccuracy                  Float?

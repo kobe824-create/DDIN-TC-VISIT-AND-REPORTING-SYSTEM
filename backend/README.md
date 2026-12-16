@@ -18,6 +18,10 @@ Compose builds all backend services from this folder, applies Prisma migrations 
 
 The backend root `.env.example` lists the variables used by the Docker Compose stack and localhost service URLs for direct runs. Copy it to `.env` when running Compose or launching services from this folder. Each service also has its own `.env.example` for running that service directly from its folder; copy the matching example to `.env` and provide its values. Services load their own `.env` first and then use the backend root `.env` for missing values, regardless of the working directory. Existing process variables, including Docker Compose's injected values, take precedence. These examples contain placeholders only. Keep real credentials and keys in untracked `.env` files or your deployment secret manager.
 
+## Gasabo demo visit agents
+
+The `seed:demo-gasabo-agents` command creates three clearly labeled demo agents in Gasabo. It is idempotent and requires `DEMO_SEED_ENABLED=true`; production-mode containers also require `DEMO_SEED_ALLOW_PRODUCTION=true` as an explicit confirmation. The records are marked `isDemo`, never receive GPS coordinates, and are excluded from agent, coverage, and performance totals. Their check-ins use the `DEMO` location status and require a live server connection. Use these records for partner demonstrations only.
+
 ## Backend contents
 
 - `ApiGateway/` routes browser requests to the backend services.

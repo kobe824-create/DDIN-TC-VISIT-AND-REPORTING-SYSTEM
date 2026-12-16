@@ -14,6 +14,7 @@
   },
   "scripts": {
     "seed:demo": "node AuthService/src/seedDemoAccounts.js",
+    "seed:demo-gasabo-agents": "node AuthService/src/seedGasaboDemoAgents.js",
     "reset:demo": "node AuthService/src/resetDemoAccounts.js",
     "reconcile:rwanda-territories:preview": "node scripts/reconcile-rwanda-district-sectors.js",
     "reconcile:rwanda-territories": "node scripts/reconcile-rwanda-district-sectors.js --apply",

@@ -917,7 +917,7 @@ router.post('/check-in', authenticateToken, requireTerritoryAccess, requireRole(
     const { agentId, tcLatitude, tcLongitude, gpsAccuracyMeters } = req.body;
     const hasGps = validCoordinates(tcLatitude, tcLongitude, gpsAccuracyMeters);
     const requestedVisitId = typeof req.body.visitId === 'string' ? req.body.visitId.trim() : '';
-    if (!agentId || !hasGps) return res.status(400).json({ error: 'Choose an agent and capture a fresh GPS location to check in.' });
+    if (!agentId) return res.status(400).json({ error: 'Choose an agent before checking in.' });
     if (requestedVisitId && (requestedVisitId.length > 80 || !/^[A-Za-z0-9_-]+$/.test(requestedVisitId))) return res.status(400).json({ error: 'The client visit ID is invalid.' });
 
     const agent = await prisma.agent.findUnique({
@@ -929,6 +929,8 @@ router.post('/check-in', authenticateToken, requireTerritoryAccess, requireRole(
       },
     });
     if (!agent) return res.status(404).json({ error: 'Agent not found.' });
+    const demoCheckIn = agent.isDemo;
+    if (!hasGps && !demoCheckIn) return res.status(400).json({ error: 'Choose an agent and capture a fresh GPS location to check in.' });
     const [pendingTransfer, unreviewedIncomingTransfer, config, existingVisit] = await Promise.all([
       req.user.role === 'TC'
         ? prisma.agentTransfer.findFirst({ where: { agentId: agent.id, recipientTcId: req.user.id, status: 'PENDING', acceptedAt: { not: null }, toTerritoryId: agent.territoryId } })
@@ -942,13 +944,17 @@ router.post('/check-in', authenticateToken, requireTerritoryAccess, requireRole(
         : null,
     ]);
     const radiusMeters = config ? Number.parseInt(config.value, 10) : 100;
-    if (gpsAccuracyMeters > 50) return res.status(422).json({ error: `GPS accuracy is ±${Math.round(gpsAccuracyMeters)} m. Move closer to the agent or find a clearer GPS reading before checking in.` });
+    if (!demoCheckIn && gpsAccuracyMeters > 50) return res.status(422).json({ error: `GPS accuracy is ±${Math.round(gpsAccuracyMeters)} m. Move closer to the agent or find a clearer GPS reading before checking in.` });
     if (unreviewedIncomingTransfer) return res.status(409).json({ error: 'Review and accept this transfer from the dashboard before visiting the agent.' });
     if (req.user.role === 'TC' && !(req.user.assignedTerritories || []).includes(agent.territoryId) && !pendingTransfer) {
       return res.status(403).json({ error: 'This agent is outside your assigned territory.' });
     }
     if (existingVisit) {
       if (existingVisit.tcId !== req.user.id || existingVisit.agentId !== agent.id) return res.status(409).json({ error: 'This client visit ID already belongs to another visit.' });
+      if (demoCheckIn) {
+        if (existingVisit.locationMethod !== 'DEMO') return res.status(409).json({ error: 'This client visit ID belongs to a regular GPS visit. Start a new demo check-in.' });
+        return res.json({ ...existingVisit, radiusMeters });
+      }
       if (existingVisit.locationStatus !== 'VERIFIED' || existingVisit.locationMethod !== 'GPS') return res.status(409).json({ error: 'This visit does not have a verified GPS check-in. Start a new check-in from the agent location.' });
       if (!agent.locationVerified || agent.registeredLatitude == null || agent.registeredLongitude == null) return res.status(409).json({ error: 'The agent needs a verified saved location before check-in.' });
       const retryDistance = calculateDistance(tcLatitude, tcLongitude, agent.registeredLatitude, agent.registeredLongitude);
@@ -968,32 +974,33 @@ router.post('/check-in', authenticateToken, requireTerritoryAccess, requireRole(
       if (!cell || cell.type !== 'CELL' || !cell.isActive || cell.parentId !== agent.sectorId || !village || village.type !== 'VILLAGE' || !village.isActive || village.parentId !== agent.cellId) {
         return res.status(400).json({ error: 'Assign the agent’s sector, cell and village at the first visit before checking in.' });
       }
-      if (!agent.firstVisitLocationCapturedAt) return res.status(400).json({ error: 'Capture the agent’s cell, village and precise GPS location at the first visit before checking in.' });
+      if (!agent.firstVisitLocationCapturedAt && !demoCheckIn) return res.status(400).json({ error: 'Capture the agent’s cell, village and precise GPS location at the first visit before checking in.' });
     }
-    if (agent.registeredLatitude == null || agent.registeredLongitude == null) return res.status(400).json({ error: 'Capture the agent’s registered GPS location before starting this visit.' });
-    if (!agent.locationVerified) return res.status(400).json({ error: 'The agent’s registered location needs official verification before a visit can start.' });
+    if (!demoCheckIn && (agent.registeredLatitude == null || agent.registeredLongitude == null)) return res.status(400).json({ error: 'Capture the agent’s registered GPS location before starting this visit.' });
+    if (!demoCheckIn && !agent.locationVerified) return res.status(400).json({ error: 'The agent’s registered location needs official verification before a visit can start.' });
 
-    const distanceMeters = calculateDistance(tcLatitude, tcLongitude, agent.registeredLatitude, agent.registeredLongitude);
-    if (distanceMeters > radiusMeters) return res.status(403).json({ error: `You are ${Math.round(distanceMeters)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.` });
-    const locationStatus = 'VERIFIED';
+    const distance = demoCheckIn ? null : calculateDistance(tcLatitude, tcLongitude, agent.registeredLatitude, agent.registeredLongitude);
+    if (!demoCheckIn && distance > radiusMeters) return res.status(403).json({ error: `You are ${Math.round(distance)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.` });
+    const distanceMeters = distance;
+    const locationStatus = demoCheckIn ? 'DEMO' : 'VERIFIED';
     const firstVisit = !agent.firstVisitCompletedAt;
     const checkInTime = new Date();
     const visit = await prisma.$transaction(async (tx) => {
       await advisoryTransactionLock(tx, agent.id, 'AGENT_MOVE');
-      const currentAgent = await tx.agent.findUnique({ where: { id: agent.id }, select: { territoryId: true, registeredLatitude: true, registeredLongitude: true, locationVerified: true } });
-      if (!currentAgent || currentAgent.territoryId !== agent.territoryId || currentAgent.registeredLatitude !== agent.registeredLatitude || currentAgent.registeredLongitude !== agent.registeredLongitude || currentAgent.locationVerified !== agent.locationVerified) {
+      const currentAgent = await tx.agent.findUnique({ where: { id: agent.id }, select: { territoryId: true, registeredLatitude: true, registeredLongitude: true, locationVerified: true, isDemo: true } });
+      if (!currentAgent || currentAgent.territoryId !== agent.territoryId || currentAgent.registeredLatitude !== agent.registeredLatitude || currentAgent.registeredLongitude !== agent.registeredLongitude || currentAgent.locationVerified !== agent.locationVerified || currentAgent.isDemo !== demoCheckIn) {
         throw conflict('The agent location changed before check-in. Reload the agent and capture its current location first.');
       }
-      const currentDistance = calculateDistance(tcLatitude, tcLongitude, currentAgent.registeredLatitude, currentAgent.registeredLongitude);
-      if (currentDistance > radiusMeters) throw conflict(`You are ${Math.round(currentDistance)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.`);
+      const currentDistance = demoCheckIn ? null : calculateDistance(tcLatitude, tcLongitude, currentAgent.registeredLatitude, currentAgent.registeredLongitude);
+      if (!demoCheckIn && currentDistance > radiusMeters) throw conflict(`You are ${Math.round(currentDistance)} m from the agent’s saved location. Check-in is allowed only within the configured ${radiusMeters} m radius.`);
       await advisoryTransactionLock(tx, agent.id, 'AGENT_METRIC_WINDOW');
       const created = await tx.visit.create({
         data: {
           visitId: requestedVisitId || makeVisitId(), agentId: agent.id, tcId: req.user.id, territoryId: agent.territoryId,
-          visitDate: checkInTime, checkInTime, agentLatitude: agent.registeredLatitude,
-          agentLongitude: agent.registeredLongitude, tcLatitude: hasGps ? tcLatitude : null, tcLongitude: hasGps ? tcLongitude : null,
-          distanceMeters, gpsAccuracyMeters: hasGps ? gpsAccuracyMeters : null, locationStatus,
-          locationMethod: 'GPS', visitStatus: 'STARTED',
+          visitDate: checkInTime, checkInTime, agentLatitude: demoCheckIn ? null : agent.registeredLatitude,
+          agentLongitude: demoCheckIn ? null : agent.registeredLongitude, tcLatitude: demoCheckIn ? null : tcLatitude, tcLongitude: demoCheckIn ? null : tcLongitude,
+          distanceMeters, gpsAccuracyMeters: demoCheckIn ? null : gpsAccuracyMeters, locationStatus,
+          locationMethod: demoCheckIn ? 'DEMO' : 'GPS', locationReviewNote: demoCheckIn ? 'Demo check-in; GPS intentionally skipped.' : null, visitStatus: 'STARTED',
           countsForMetrics: false, isOffline: false,
         },
         include: { agent: true },
@@ -1100,11 +1107,12 @@ router.put('/:id/check-out', authenticateToken, requireRole('ADMIN', 'MANAGER', 
     if (req.user.role === 'TC' && visit.tcId !== req.user.id) return res.status(403).json({ error: 'You cannot complete this visit.' });
     if (!visit.photos.length) return res.status(400).json({ error: 'Capture a visit photo before checking out.' });
     if (!visit.report) return res.status(400).json({ error: 'Complete the visit report before checking out.' });
-    const visitStatus = visit.locationStatus === 'VERIFIED' ? 'COMPLETED' : 'FLAGGED';
+    const demoVisit = visit.locationMethod === 'DEMO';
+    const visitStatus = demoVisit || visit.locationStatus === 'VERIFIED' ? 'COMPLETED' : 'FLAGGED';
     const checkOutTime = new Date();
     const updatedVisit = await prisma.$transaction(async (tx) => {
       let countsForMetrics = false;
-      if (visitStatus === 'COMPLETED') {
+      if (visitStatus === 'COMPLETED' && !demoVisit) {
         const lockId = visit.network === 'MOOLA_PLUS' ? visit.externalAgentId : visit.agentId;
         await advisoryTransactionLock(tx, lockId, 'AGENT_METRIC_WINDOW');
         countsForMetrics = await visitCountsForMetrics(tx, visit.agentId, visit.visitDate, visit.network, visit.externalAgentId);

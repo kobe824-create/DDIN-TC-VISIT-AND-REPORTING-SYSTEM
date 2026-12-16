@@ -13,6 +13,7 @@ const statusConfig = {
   verified:       { label: 'Verified', className: 'badge-success', icon: CheckCircle },
   outside_radius: { label: 'Outside Radius', className: 'badge-error', icon: XCircle },
   low_accuracy:   { label: 'Low Accuracy', className: 'badge-warning', icon: AlertTriangle },
+  demo:           { label: 'Demo · GPS skipped', className: 'badge-neutral', icon: Eye },
 
   // Agent statuses
   active:    { label: 'Active', className: 'badge-success', icon: CheckCircle },
