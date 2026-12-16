@@ -25,6 +25,8 @@ export default function VisitDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [photoOpen, setPhotoOpen] = useState(false);
+  const [evidenceImageUrl, setEvidenceImageUrl] = useState('');
+  const [evidenceImageFailed, setEvidenceImageFailed] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState('');
@@ -41,6 +43,36 @@ export default function VisitDetail() {
   };
 
   useEffect(() => { loadVisit(); }, [id]);
+
+  const evidencePhotoPath = visit?.photos?.[0]?.photoUrl;
+  useEffect(() => {
+    if (!evidencePhotoPath) {
+      setEvidenceImageUrl('');
+      setEvidenceImageFailed(false);
+      return undefined;
+    }
+
+    let active = true;
+    let objectUrl;
+    setEvidenceImageUrl('');
+    setEvidenceImageFailed(false);
+    api.get(resolveApiUrl(evidencePhotoPath), { responseType: 'blob' })
+      .then(({ data }) => {
+        if (!data?.size) throw new Error('The visit photo is empty.');
+        objectUrl = URL.createObjectURL(data);
+        if (active) setEvidenceImageUrl(objectUrl);
+        else URL.revokeObjectURL(objectUrl);
+      })
+      .catch(() => {
+        if (active) setEvidenceImageFailed(true);
+      });
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [evidencePhotoPath]);
+
   if (loading) return <LoadingState type="detail" />;
   if (error || !visit) return <ErrorState message={error || 'Visit not found.'} onRetry={loadVisit} />;
 
@@ -99,7 +131,7 @@ export default function VisitDetail() {
       <aside className="visit-detail-aside">
         <article className="surface-card evidence-panel">
           <div className="detail-panel-heading"><span className="detail-icon photo-icon"><Camera size={17} /></span><div><h3>Photo evidence</h3><p>Captured during the visit</p></div></div>
-          {evidence ? <button className="evidence-image-button" onClick={() => setPhotoOpen(true)}><img src={resolveApiUrl(evidence.photoUrl)} alt="Visit evidence" /><span>{dateTime(evidence.photoCapturedAt)}</span></button> : <div className="detail-empty">No photo evidence attached.</div>}
+          {evidence ? evidenceImageUrl ? <button className="evidence-image-button" onClick={() => setPhotoOpen(true)}><img src={evidenceImageUrl} alt="Visit evidence" /><span>{dateTime(evidence.photoCapturedAt)}</span></button> : <div className="detail-empty">{evidenceImageFailed ? 'Photo evidence could not be loaded. Refresh the page to try again.' : 'Loading photo evidence…'}</div> : <div className="detail-empty">No photo evidence attached.</div>}
         </article>
         <article className="surface-card timeline-panel">
           <div className="detail-panel-heading"><span className="detail-icon timeline-icon"><Clock3 size={17} /></span><div><h3>Visit timeline</h3><p>Recorded timestamps</p></div></div>
@@ -108,6 +140,6 @@ export default function VisitDetail() {
         </article>
       </aside>
     </section>
-    {photoOpen && evidence && <button className="photo-lightbox" aria-label="Close photo preview" onClick={() => setPhotoOpen(false)}><img src={resolveApiUrl(evidence.photoUrl)} alt="Visit evidence enlarged" /></button>}
+    {photoOpen && evidence && evidenceImageUrl && <button className="photo-lightbox" aria-label="Close photo preview" onClick={() => setPhotoOpen(false)}><img src={evidenceImageUrl} alt="Visit evidence enlarged" /></button>}
   </div>;
 }
