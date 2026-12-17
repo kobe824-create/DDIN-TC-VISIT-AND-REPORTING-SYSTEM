@@ -54,16 +54,27 @@ export default function ConfigPage() {
     finally { setSaving(false); }
   };
 
-  const saveChecklist = async (nextChecklist) => {
+  const saveChecklist = async (nextChecklist, successMessage = 'Visit report questions saved. IREMBO questions are required; DDIN questions are optional.') => {
     setSaving(true); setError(''); setNotice('');
     try {
       const schema = nextChecklist.map((item, index) => ({ ...item, order: index + 1 }));
       const { data } = await api.put('/api/v1/config/checklist', { schema });
       const items = Array.isArray(data.schema) ? data.schema : [];
       setChecklist(items.map((item, index) => ({ ...item, id: item.id || `question-${index + 1}`, order: item.order || index + 1, section: item.section || 'DDIN', required: item.section === 'IREMBO' })));
-      setNotice('Visit report questions saved. IREMBO questions are required; DDIN questions are optional.');
-    } catch (err) { setError(err.response?.data?.error || 'Could not save the visit checklist.'); }
+      setNotice(successMessage);
+      return true;
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not save the visit checklist.');
+      return false;
+    }
     finally { setSaving(false); }
+  };
+
+  const deleteQuestion = async () => {
+    if (!deleteId) return;
+    const next = checklist.filter((item) => item.id !== deleteId);
+    const saved = await saveChecklist(next, 'Question deleted. It is removed from future visit report forms; saved reports keep their original answers.');
+    if (saved) setDeleteId(null);
   };
 
   const addQuestion = () => {
@@ -100,11 +111,11 @@ export default function ConfigPage() {
       {['IREMBO', 'DDIN'].map((section) => {
         const entries = checklist.map((item, index) => ({ item, index })).filter(({ item }) => (item.section || 'DDIN') === section);
         return <div className="checklist-section" key={section}><div className="checklist-section-heading"><div><h3>{section === 'IREMBO' ? 'Section A · IREMBO' : 'Section B · DDIN'}</h3><span>{section === 'IREMBO' ? 'Required questions' : 'Optional questions'}</span></div><strong>{entries.length}</strong></div>
-          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{(item.type || 'TEXT').replaceAll('_', ' ')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label="Remove question" onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions configured.</div>}
+          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{(item.type || 'TEXT').replaceAll('_', ' ')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} disabled={saving} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label="Remove question" disabled={saving} onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions configured.</div>}
         </div>;
       })}
       <div className="checklist-save-row"><span>{checklist.length} configured question{checklist.length === 1 ? '' : 's'}</span><button className="btn btn-primary" onClick={() => saveChecklist(checklist)} disabled={saving}><Save size={15} />{saving ? 'Saving…' : 'Save questions'}</button></div>
     </section>
-    <ConfirmDialog isOpen={Boolean(deleteId)} title="Remove checklist question?" message="After you save the template, this question will no longer appear in new reports. Answers already saved in visit reports will remain unchanged." confirmText="Remove question" onConfirm={() => { const next = checklist.filter((item) => item.id !== deleteId); setChecklist(next); setDeleteId(null); }} onCancel={() => setDeleteId(null)} />
+    <ConfirmDialog open={Boolean(deleteId)} title="Delete this visit question?" message="Confirming immediately removes this question from the saved template and future visit report forms. Answers already saved in visit reports stay unchanged." confirmLabel="Delete question" loading={saving} onConfirm={deleteQuestion} onClose={() => { if (!saving) setDeleteId(null); }} />
   </div>;
 }
