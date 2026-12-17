@@ -45,7 +45,10 @@ function validateChecklistQuestion(item, order, forcedId) {
 }
 
 async function lockChecklist(tx) {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('VISIT_CHECKLIST_SCHEMA'))`;
+  // Keep Prisma's result deserializer away from PostgreSQL's `void` return type.
+  // The advisory lock still executes inside the transaction, while the query
+  // returns a regular integer column that Prisma can decode.
+  await tx.$queryRaw`SELECT 1::integer AS locked FROM (SELECT pg_advisory_xact_lock(hashtext('VISIT_CHECKLIST_SCHEMA'))) AS checklist_lock`;
 }
 
 async function persistChecklist(tx, questions, req, operation, questionId) {
