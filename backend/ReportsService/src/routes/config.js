@@ -3,13 +3,16 @@ const { randomUUID } = require('crypto');
 const router = express.Router();
 const prisma = require('../utils/prisma');
 const { authenticateToken, requireRole } = require('../middleware/auth');
+const { parseChecklistSchema } = require('../../../shared/checklist');
 
 const CHECKLIST_KEY = 'VISIT_CHECKLIST_SCHEMA';
 
 function checklistQuestions(config) {
-  if (!config?.value) return [];
-  const parsed = JSON.parse(config.value);
-  return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.questions) ? parsed.questions : [];
+  return parseChecklistSchema(config?.value).map((question, index) => ({
+    ...question,
+    id: question?.id || `question-${index + 1}`,
+    order: question?.order || index + 1,
+  }));
 }
 
 function validateChecklistQuestion(item, order, forcedId) {
@@ -77,6 +80,9 @@ router.get('/system', authenticateToken, async (req, res) => {
 
 router.get('/checklist', authenticateToken, async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
     const config = await prisma.systemConfig.findUnique({
       where: { key: CHECKLIST_KEY },
     });
@@ -149,7 +155,7 @@ router.put('/checklist/questions/:id', authenticateToken, requireRole('ADMIN'), 
       await lockChecklist(tx);
       const current = await tx.systemConfig.findUnique({ where: { key: CHECKLIST_KEY } });
       const questions = checklistQuestions(current);
-      const index = questions.findIndex((question) => question.id === req.params.id);
+      const index = questions.findIndex((question, questionIndex) => (question.id || `question-${questionIndex + 1}`) === req.params.id);
       if (index < 0) return { notFound: true, schema: questions, updatedAt: current?.updatedAt || null };
       const normalized = validateChecklistQuestion(req.body.question, index + 1, req.params.id);
       if (normalized.error) return normalized;
@@ -172,7 +178,7 @@ router.delete('/checklist/questions/:id', authenticateToken, requireRole('ADMIN'
       await lockChecklist(tx);
       const current = await tx.systemConfig.findUnique({ where: { key: CHECKLIST_KEY } });
       const questions = checklistQuestions(current);
-      const remaining = questions.filter((question) => question.id !== req.params.id);
+      const remaining = questions.filter((question, questionIndex) => (question.id || `question-${questionIndex + 1}`) !== req.params.id);
       if (remaining.length === questions.length) return { notFound: true, schema: questions, updatedAt: current?.updatedAt || null };
       const config = await persistChecklist(tx, remaining, req, 'DELETE_QUESTION', req.params.id);
       return { schema: remaining, updatedAt: config.updatedAt };

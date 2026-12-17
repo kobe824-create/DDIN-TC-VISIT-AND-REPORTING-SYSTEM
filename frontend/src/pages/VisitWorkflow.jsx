@@ -184,7 +184,7 @@ export default function VisitWorkflow() {
               api.get('/api/v1/config/geofence').catch(() => ({ data: { radiusMeters: 100 } })),
             ]);
             const schema = config.schema;
-            const items = Array.isArray(schema) ? schema : Array.isArray(schema?.questions) ? schema.questions : [];
+            const items = Array.isArray(schema) ? schema : Array.isArray(schema?.questions) ? schema.questions : Array.isArray(schema?.schema) ? schema.schema : [];
             const byId = new Map(territories.map((item) => [item.id, { ...item, children: [] }]));
             for (const item of byId.values()) {
               if (item.parentId && byId.has(item.parentId)) byId.get(item.parentId).children.push(item);
@@ -206,7 +206,7 @@ export default function VisitWorkflow() {
       try {
         const { data } = await api.get('/api/v1/config/checklist');
         const schema = data.schema;
-        const items = Array.isArray(schema) ? schema : Array.isArray(schema?.questions) ? schema.questions : [];
+        const items = Array.isArray(schema) ? schema : Array.isArray(schema?.questions) ? schema.questions : Array.isArray(schema?.schema) ? schema.schema : [];
         if (!cancelled) setChecklist(withoutDuplicateVisitQuestions(items).map((item, index) => ({ ...item, id: item.id || `question-${index + 1}`, section: item.section || 'DDIN', required: !isMoolaPlus && item.section === 'IREMBO' })));
       } catch { if (!cancelled) setChecklist([]); }
     })();

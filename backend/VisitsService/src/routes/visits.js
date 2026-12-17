@@ -12,6 +12,7 @@ const { isTransferRecipientExcluded } = require('../../../shared/transfer-routin
 const { isOfficialDistrictSector } = require('../../../shared/rwanda-territories');
 const { calculateDistance } = require('../utils/gps');
 const { ACCEPTED_LOCATION_STATUSES, COMPLETED_VISIT_STATUSES } = require('../../../shared/visit-coverage');
+const { parseChecklistSchema } = require('../../../shared/checklist');
 
 const router = express.Router();
 const storage = multer.diskStorage({
@@ -1065,8 +1066,7 @@ router.post('/:id/report', authenticateToken, requireRole('ADMIN', 'MANAGER', 'T
     };
     const questionConfig = await prisma.systemConfig.findUnique({ where: { key: 'VISIT_CHECKLIST_SCHEMA' }, select: { value: true } });
     if (questionConfig?.value) {
-      const parsed = JSON.parse(questionConfig.value);
-      const questions = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.questions) ? parsed.questions : [];
+      const questions = parseChecklistSchema(questionConfig.value);
       for (const item of questions) {
         const answer = answerFor(item.id);
         const textAnswer = String(answer ?? '').trim();

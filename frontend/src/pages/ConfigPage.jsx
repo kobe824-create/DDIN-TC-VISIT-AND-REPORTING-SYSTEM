@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, CircleHelp, MapPin, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, CircleHelp, MapPin, Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
 import api from '../api';
 import PageHeader from '../components/PageHeader';
 import FormField from '../components/FormField';
@@ -8,7 +8,9 @@ import { ConfirmDialog, LoadingState } from '../components';
 const emptyQuestion = () => ({ text: '', type: 'TEXT', section: 'DDIN', options: [] });
 
 const normalizeQuestions = (schema) => {
-  const questions = Array.isArray(schema) ? schema : Array.isArray(schema?.questions) ? schema.questions : [];
+  const questions = Array.isArray(schema) ? schema
+    : Array.isArray(schema?.questions) ? schema.questions
+      : Array.isArray(schema?.schema) ? schema.schema : [];
   return questions.map((item, index) => ({
     ...item,
     id: item.id || `question-${index + 1}`,
@@ -35,6 +37,11 @@ export default function ConfigPage() {
   const [deleteId, setDeleteId] = useState(null);
   const checklistUpdatedAtRef = useRef(null);
 
+  const fetchSharedChecklist = () => api.get('/api/v1/config/checklist', {
+    params: { refresh: Date.now() },
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+
   const applySharedChecklist = (data) => {
     const questions = normalizeQuestions(data?.schema);
     const updatedAt = data?.updatedAt || null;
@@ -48,7 +55,7 @@ export default function ConfigPage() {
     setLoading(true); setError('');
     try {
       const [geofenceResult, checklistResult] = await Promise.allSettled([
-        api.get('/api/v1/config/geofence'), api.get('/api/v1/config/checklist'),
+        api.get('/api/v1/config/geofence'), fetchSharedChecklist(),
       ]);
       const failures = [];
       if (geofenceResult.status === 'fulfilled') setRadius(geofenceResult.value.data.radiusMeters || 100);
@@ -62,12 +69,23 @@ export default function ConfigPage() {
 
   useEffect(() => { load(); }, []);
 
+  const refreshChecklist = async () => {
+    setError(''); setNotice('');
+    try {
+      const { data } = await fetchSharedChecklist();
+      applySharedChecklist(data);
+      setNotice('The latest shared visit questions have been loaded.');
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not load the saved shared questions.');
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const refreshSharedChecklist = async () => {
       if (!active || loading || saving || showEditor || hasUnsavedListChanges || document.visibilityState === 'hidden') return;
       try {
-        const { data } = await api.get('/api/v1/config/checklist');
+        const { data } = await fetchSharedChecklist();
         if (active && data.updatedAt !== checklistUpdatedAtRef.current) applySharedChecklist(data);
       } catch { /* Keep the current shared template visible during a temporary connection issue. */ }
     };
@@ -205,7 +223,7 @@ export default function ConfigPage() {
       <article className="surface-card config-principle-card"><span className="section-kicker">VISIT INTEGRITY</span><h3>Location is collected at check-in</h3><p>Coordinators share GPS only as part of a visit. The system keeps the original agent location and visit coordinates with the report evidence.</p><div className="config-principle-foot">Radius changes are recorded in the audit trail.</div></article>
     </section>
     <section className="surface-card checklist-card">
-      <div className="checklist-heading"><div><span className="section-kicker">REPORT TEMPLATE</span><h2>Visit report questions</h2><p>This is one shared template for all administrators. Changes apply to future visit reports; submitted reports keep their saved answers.</p></div><button className="btn btn-secondary btn-sm" onClick={beginAddQuestion} disabled={saving || hasUnsavedListChanges}><Plus size={14} />Add question</button></div>
+      <div className="checklist-heading"><div><span className="section-kicker">REPORT TEMPLATE</span><h2>Visit report questions</h2><p>This is one shared template for all administrators. Changes apply to future visit reports; submitted reports keep their saved answers.</p></div><div className="checklist-heading-actions"><button className="btn btn-secondary btn-sm" onClick={refreshChecklist} disabled={saving || loading || hasUnsavedListChanges}><RefreshCw size={14} />Refresh</button><button className="btn btn-secondary btn-sm" onClick={beginAddQuestion} disabled={saving || hasUnsavedListChanges}><Plus size={14} />Add question</button></div></div>
       {hasUnsavedListChanges && <div className="config-hint" role="status">Save the current order and section changes before adding, editing, or deleting a question.</div>}
       {showEditor && <div className="add-question-panel">
         <FormField.Input label="Question" value={question.text} onChange={(event) => setQuestion({ ...question, text: event.target.value })} placeholder="What should the coordinator record?" />
@@ -217,7 +235,7 @@ export default function ConfigPage() {
       {['IREMBO', 'DDIN'].map((section) => {
         const entries = checklist.map((item, index) => ({ item, index })).filter(({ item }) => (item.section || 'DDIN') === section);
         return <div className="checklist-section" key={section}><div className="checklist-section-heading"><div><h3>{section === 'IREMBO' ? 'Section A · IREMBO' : 'Section B · DDIN'}</h3><span>{section === 'IREMBO' ? 'Required questions' : 'Optional questions'}</span></div><strong>{entries.length}</strong></div>
-          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving || showEditor} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving || showEditor} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{(item.type || 'TEXT').replaceAll('_', ' ')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} disabled={saving || showEditor} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label={`Edit ${item.text}`} title="Edit question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => beginEditQuestion(item)}><Pencil size={15} /></button><button className="delete-question" aria-label={`Delete ${item.text}`} title="Delete question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions configured.</div>}
+          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving || showEditor} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving || showEditor} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{(item.type || 'TEXT').replaceAll('_', ' ')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} disabled={saving || showEditor} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label={`Edit ${item.text}`} title="Edit question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => beginEditQuestion(item)}><Pencil size={15} /></button><button className="delete-question" aria-label={`Delete ${item.text}`} title="Delete question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions are currently saved in the shared template.</div>}
         </div>;
       })}
       <div className="checklist-save-row"><span>{checklist.length} configured question{checklist.length === 1 ? '' : 's'}{hasUnsavedListChanges ? ' · unsaved order or section changes' : ' · shared across administrator portals'}</span><button className="btn btn-primary" onClick={saveChecklistOrder} disabled={saving || !hasUnsavedListChanges}><Save size={15} />{saving ? 'Saving…' : 'Save order and sections'}</button></div>
