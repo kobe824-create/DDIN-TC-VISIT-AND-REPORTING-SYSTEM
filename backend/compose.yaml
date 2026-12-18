@@ -15,6 +15,7 @@ services:
       AGENTS_SERVICE_URL: http://agents-service:3002
       VISITS_SERVICE_URL: http://visits-service:3003
       REPORTS_SERVICE_URL: http://reports-service:3004
+      PHONE_DISTRIBUTION_SERVICE_URL: http://phone-distribution-service:3005
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173,http://localhost:8080,https://visit.moolacore.com}
     restart: unless-stopped
     ports:
@@ -33,6 +34,8 @@ services:
       visits-service:
         condition: service_healthy
       reports-service:
+        condition: service_healthy
+      phone-distribution-service:
         condition: service_healthy
 
   auth-service:
@@ -134,5 +137,30 @@ services:
       timeout: 3s
       retries: 10
 
+  phone-distribution-service:
+    build:
+      context: .
+      dockerfile: PhoneDistributionService/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      PHONE_AGENT_ALLOCATION_LIMIT: ${PHONE_AGENT_ALLOCATION_LIMIT:-2}
+      PHONE_SALES_WEBHOOK_SECRET: ${PHONE_SALES_WEBHOOK_SECRET:-}
+      PHONE_STOCK_API_TOKEN: ${PHONE_STOCK_API_TOKEN:-}
+      PHONE_IMAGE_DIR: /phone-images
+      PORT: 3005
+    restart: unless-stopped
+    volumes:
+      - phone-model-images:/phone-images
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3005/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   visit-photos:
+  phone-model-images:

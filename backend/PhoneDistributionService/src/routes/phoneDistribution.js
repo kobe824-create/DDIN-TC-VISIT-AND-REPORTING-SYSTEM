@@ -1,0 +1,697 @@
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const fs = require('fs');
+const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const prisma = require('../utils/prisma');
+const { authenticateToken, requirePhoneDistributionAccess, requireRole } = require('../middleware/auth');
+const { addClient, publish } = require('../utils/events');
+
+const router = express.Router();
+const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+const phoneImageDir = path.resolve(process.env.PHONE_IMAGE_DIR || path.join(__dirname, '..', '..', 'uploads', 'phone-models'));
+fs.mkdirSync(phoneImageDir, { recursive: true });
+function agentAllocationLimit() {
+  const configured = Number.parseInt(process.env.PHONE_AGENT_ALLOCATION_LIMIT || '2', 10);
+  return Number.isSafeInteger(configured) && configured >= 1 && configured <= 20 ? configured : 2;
+}
+const imageUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, phoneImageDir),
+    filename: (_req, file, callback) => {
+      const extension = path.extname(file.originalname).toLowerCase();
+      callback(null, `${crypto.randomUUID()}${extension}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const error = allowed.has(file.mimetype) ? null : Object.assign(new Error('Use a JPG, PNG or WebP image.'), { status: 400 });
+    callback(error, allowed.has(file.mimetype));
+  },
+});
+
+router.use(authenticateToken, requirePhoneDistributionAccess);
+
+function cleanText(value, max = 500) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function normalizeIdentifier(value) {
+  return cleanText(value, 120).replace(/\s+/g, '').toUpperCase();
+}
+
+function parseDate(value, fallback = null) {
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function endOfDate(value) {
+  const date = parseDate(value);
+  if (!date) return null;
+  date.setUTCHours(23, 59, 59, 999);
+  return date;
+}
+
+function httpError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  if (code) error.code = code;
+  return error;
+}
+
+async function writeAudit(tx, { actorId = null, action, resourceType, resourceId = null, before, after, context }) {
+  return tx.phoneAuditEvent.create({
+    data: {
+      actorId,
+      action,
+      resourceType,
+      resourceId: resourceId ? String(resourceId) : null,
+      ...(before !== undefined ? { before } : {}),
+      ...(after !== undefined ? { after } : {}),
+      ...(context !== undefined ? { context } : {}),
+    },
+  });
+}
+
+async function getDescendantTerritoryIds(client, rootId) {
+  const visited = new Set([rootId]);
+  let frontier = [rootId];
+  while (frontier.length) {
+    const children = await client.territory.findMany({ where: { parentId: { in: frontier }, isActive: true }, select: { id: true } });
+    frontier = children.map((item) => item.id).filter((id) => !visited.has(id));
+    frontier.forEach((id) => visited.add(id));
+  }
+  return [...visited];
+}
+
+async function isTerritoryWithinAssignments(client, territoryId, assignedIds) {
+  let current = await client.territory.findUnique({ where: { id: territoryId }, select: { id: true, parentId: true } });
+  for (let depth = 0; current && depth < 10; depth += 1) {
+    if (assignedIds.has(current.id)) return true;
+    current = current.parentId ? await client.territory.findUnique({ where: { id: current.parentId }, select: { id: true, parentId: true } }) : null;
+  }
+  return false;
+}
+
+async function getAgentScope(req, client = prisma) {
+  if (req.user.role === 'ADMIN') return {};
+  if (req.user.role === 'TC') return { territoryId: { in: req.phoneTerritoryIds || [] } };
+  const assignment = req.phoneChampionAssignment;
+  if (!assignment) throw httpError(403, 'This Champion has no active phone distribution assignment.');
+  const descendants = await getDescendantTerritoryIds(client, assignment.territory.id);
+  return { OR: [
+    { territoryId: { in: descendants } },
+    { sectorId: { in: descendants } },
+    { cellId: { in: descendants } },
+    { villageId: { in: descendants } },
+  ] };
+}
+
+async function canAccessAgent(req, agent, client = prisma) {
+  if (req.user.role === 'ADMIN') return true;
+  const scope = await getAgentScope(req, client);
+  const match = await client.agent.findFirst({ where: { id: agent.id, ...scope }, select: { id: true } });
+  return Boolean(match);
+}
+
+async function inventoryWhere(req, client = prisma) {
+  if (req.user.role === 'ADMIN') return {};
+  const scope = await getAgentScope(req, client);
+  return { OR: [{ holderUserId: req.user.id }, { holderAgent: { is: scope } }] };
+}
+
+function agentSelect() {
+  return { id: true, agentId: true, name: true, phoneNumber: true, businessName: true, territory: { select: { id: true, name: true } }, sector: { select: { id: true, name: true } } };
+}
+
+router.get('/events', wrap(async (req, res) => {
+  res.status(200);
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders?.();
+  res.write(`event: ready\ndata: ${JSON.stringify({ userId: req.user.id })}\n\n`);
+  const removeClient = addClient(req.user.id, res);
+  const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 25000);
+  req.on('close', () => { clearInterval(heartbeat); removeClient(); });
+}));
+
+router.get('/dashboard', wrap(async (req, res) => {
+  const where = await inventoryWhere(req);
+  const fromDate = parseDate(req.query.fromDate);
+  const toDate = endOfDate(req.query.toDate);
+  if (req.query.fromDate && !fromDate) throw httpError(400, 'fromDate must be a valid date.');
+  if (req.query.toDate && !toDate) throw httpError(400, 'toDate must be a valid date.');
+  if (fromDate || toDate) where.receivedAt = { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) };
+  if (req.query.modelId) where.modelId = cleanText(req.query.modelId, 80);
+  const [total, byStatus, pendingTransfers, rejectedTransfers, models] = await Promise.all([
+    prisma.phone.count({ where }),
+    prisma.phone.groupBy({ by: ['status'], where, _count: { _all: true } }),
+    prisma.phoneTransfer.count({ where: req.user.role === 'ADMIN' ? { status: 'PENDING' } : { status: 'PENDING', OR: [{ recipientUserId: req.user.id }, { requestedById: req.user.id }] } }),
+    prisma.phoneTransfer.count({ where: req.user.role === 'ADMIN' ? { status: 'REJECTED' } : { status: 'REJECTED', OR: [{ recipientUserId: req.user.id }, { requestedById: req.user.id }] } }),
+    prisma.phone.groupBy({ by: ['modelId'], where, _count: { _all: true } }),
+  ]);
+  const statusCounts = Object.fromEntries(byStatus.map((row) => [row.status, row._count._all]));
+  const modelIds = models.map((row) => row.modelId);
+  const modelRows = modelIds.length ? await prisma.phoneModel.findMany({ where: { id: { in: modelIds } }, select: { id: true, brand: true, name: true } }) : [];
+  const modelNames = new Map(modelRows.map((model) => [model.id, `${model.brand} ${model.name}`]));
+  const counts = {
+    totalReceived: total,
+    organizationStock: statusCounts.AVAILABLE || 0,
+    assignedToPeople: statusCounts.ASSIGNED || 0,
+    sold: statusCounts.SOLD || 0,
+    returned: statusCounts.RETURNED || 0,
+    damaged: statusCounts.DAMAGED || 0,
+    lost: statusCounts.LOST || 0,
+    underInvestigation: statusCounts.UNDER_INVESTIGATION || 0,
+    pendingTransfers,
+    rejectedTransfers,
+  };
+  let byHolder = { tcs: [], champions: [], agents: [] };
+  if (req.user.role === 'ADMIN') {
+    const [tcPhones, championPhones, agentPhones, userGroups, agentGroups] = await Promise.all([
+      prisma.phone.count({ where: { status: 'ASSIGNED', holderUser: { is: { role: 'TC' } } } }),
+      prisma.phone.count({ where: { status: 'ASSIGNED', holderUser: { is: { role: 'PHONE_CHAMPION' } } } }),
+      prisma.phone.count({ where: { status: 'ASSIGNED', holderAgentId: { not: null } } }),
+      prisma.phone.groupBy({ by: ['holderUserId'], where: { status: 'ASSIGNED', holderUserId: { not: null } }, _count: { _all: true } }),
+      prisma.phone.groupBy({ by: ['holderAgentId'], where: { status: 'ASSIGNED', holderAgentId: { not: null } }, _count: { _all: true } }),
+    ]);
+    Object.assign(counts, { assignedToTcs: tcPhones, assignedToChampions: championPhones, assignedToAgents: agentPhones });
+    const userIds = userGroups.map((row) => row.holderUserId);
+    const agentIds = agentGroups.map((row) => row.holderAgentId);
+    const [users, agents] = await Promise.all([
+      userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, role: true, firstName: true, lastName: true } }) : [],
+      agentIds.length ? prisma.agent.findMany({ where: { id: { in: agentIds } }, select: { id: true, agentId: true, name: true } }) : [],
+    ]);
+    const usersById = new Map(users.map((user) => [user.id, user]));
+    const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+    byHolder = {
+      tcs: userGroups.filter((row) => usersById.get(row.holderUserId)?.role === 'TC').map((row) => ({ ...usersById.get(row.holderUserId), phones: row._count._all })),
+      champions: userGroups.filter((row) => usersById.get(row.holderUserId)?.role === 'PHONE_CHAMPION').map((row) => ({ ...usersById.get(row.holderUserId), phones: row._count._all })),
+      agents: agentGroups.map((row) => ({ ...agentsById.get(row.holderAgentId), phones: row._count._all })),
+    };
+  }
+  res.json({ counts, byModel: models.map((row) => ({ modelId: row.modelId, model: modelNames.get(row.modelId) || 'Unknown model', phones: row._count._all })), byHolder });
+}));
+
+router.get('/models', wrap(async (req, res) => {
+  const models = await prisma.phoneModel.findMany({
+    where: req.user.role === 'ADMIN' ? {} : { isActive: true },
+    orderBy: [{ brand: 'asc' }, { name: 'asc' }],
+    include: { _count: { select: { phones: true } } },
+  });
+  res.json({ data: models });
+}));
+
+router.get('/territories', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
+  let tcId = req.user.id;
+  if (req.user.role === 'ADMIN' && req.query.tcId) tcId = cleanText(req.query.tcId, 80);
+  if (req.user.role === 'ADMIN' && tcId !== req.user.id) {
+    const tc = await prisma.user.findFirst({ where: { id: tcId, role: 'TC', isActive: true }, select: { id: true } });
+    if (!tc) throw httpError(400, 'Choose an active TC.');
+  }
+  const assignments = await prisma.tcTerritoryAssignment.findMany({
+    where: { tcId, isActive: true, territory: { is: { isActive: true } } },
+    select: { territory: { select: { id: true, name: true, type: true, code: true } } },
+    orderBy: { assignedAt: 'asc' },
+  });
+  res.json({ data: assignments.map((item) => item.territory) });
+}));
+
+router.post('/models', requireRole('ADMIN'), wrap(async (req, res) => {
+  const brand = cleanText(req.body.brand, 100);
+  const name = cleanText(req.body.name, 160);
+  if (!brand || !name) throw httpError(400, 'Brand and model name are required.');
+  const description = cleanText(req.body.description, 1000) || null;
+  const imageUrl = cleanText(req.body.imageUrl, 500) || null;
+  if (imageUrl && !imageUrl.startsWith('/') && !/^https:\/\//i.test(imageUrl)) throw httpError(400, 'Image URL must use HTTPS or be an uploaded image path.');
+  const model = await prisma.phoneModel.create({ data: { brand, name, description, imageUrl, createdById: req.user.id } });
+  await writeAudit(prisma, { actorId: req.user.id, action: 'PHONE_MODEL_CREATED', resourceType: 'PhoneModel', resourceId: model.id, after: model });
+  res.status(201).json(model);
+}));
+
+router.patch('/models/:id', requireRole('ADMIN'), wrap(async (req, res) => {
+  const before = await prisma.phoneModel.findUnique({ where: { id: req.params.id } });
+  if (!before) throw httpError(404, 'Phone model not found.');
+  const data = {};
+  for (const field of ['brand', 'name', 'description', 'imageUrl']) {
+    if (Object.hasOwn(req.body, field)) data[field] = field === 'description' || field === 'imageUrl' ? cleanText(req.body[field], field === 'description' ? 1000 : 500) || null : cleanText(req.body[field], field === 'brand' ? 100 : 160);
+  }
+  if (Object.hasOwn(req.body, 'isActive')) data.isActive = Boolean(req.body.isActive);
+  if (data.imageUrl && !data.imageUrl.startsWith('/') && !/^https:\/\//i.test(data.imageUrl)) throw httpError(400, 'Image URL must use HTTPS or be an uploaded image path.');
+  const model = await prisma.phoneModel.update({ where: { id: before.id }, data });
+  await writeAudit(prisma, { actorId: req.user.id, action: 'PHONE_MODEL_UPDATED', resourceType: 'PhoneModel', resourceId: model.id, before, after: model });
+  res.json(model);
+}));
+
+router.post('/models/:id/image', requireRole('ADMIN'), imageUpload.single('image'), wrap(async (req, res) => {
+  if (!req.file) throw httpError(400, 'Choose a JPG, PNG or WebP image.');
+  const before = await prisma.phoneModel.findUnique({ where: { id: req.params.id } });
+  if (!before) {
+    fs.unlinkSync(req.file.path);
+    throw httpError(404, 'Phone model not found.');
+  }
+  const imagePath = `/api/v1/phone-distribution/images/${path.basename(req.file.filename)}`;
+  const model = await prisma.phoneModel.update({ where: { id: before.id }, data: { imagePath } });
+  await writeAudit(prisma, { actorId: req.user.id, action: 'PHONE_MODEL_IMAGE_UPLOADED', resourceType: 'PhoneModel', resourceId: model.id, before, after: model });
+  res.status(201).json({ imagePath, model });
+}));
+
+router.post('/receipts', requireRole('ADMIN'), wrap(async (req, res) => {
+  const supplier = cleanText(req.body.supplier, 180);
+  const receivedAt = parseDate(req.body.receivedAt, new Date());
+  const phonesInput = Array.isArray(req.body.phones) ? req.body.phones : [];
+  if (!supplier || !receivedAt) throw httpError(400, 'Supplier and a valid receipt date are required.');
+  if (!phonesInput.length || phonesInput.length > 500) throw httpError(400, 'Add between 1 and 500 individual phones to a receipt.');
+  const phones = phonesInput.map((item, index) => ({
+    modelId: cleanText(item.modelId, 80),
+    serialNumber: normalizeIdentifier(item.serialNumber) || null,
+    imei: normalizeIdentifier(item.imei) || null,
+    imei2: normalizeIdentifier(item.imei2) || null,
+    notes: cleanText(item.notes, 1000) || null,
+    index: index + 1,
+  }));
+  const identifierSet = new Set();
+  for (const item of phones) {
+    if (!item.modelId || (!item.serialNumber && !item.imei && !item.imei2)) throw httpError(400, `Phone ${item.index} needs a model and at least one serial number or IMEI.`);
+    for (const identifier of [item.serialNumber, item.imei, item.imei2].filter(Boolean)) {
+      if (identifierSet.has(identifier)) throw httpError(409, `Identifier ${identifier} appears more than once in this receipt.`);
+      identifierSet.add(identifier);
+    }
+    for (const imei of [item.imei, item.imei2].filter(Boolean)) if (!/^\d{14,16}$/.test(imei)) throw httpError(400, `Phone ${item.index} has an invalid IMEI.`);
+  }
+  const modelIds = [...new Set(phones.map((item) => item.modelId))];
+  const models = await prisma.phoneModel.findMany({ where: { id: { in: modelIds }, isActive: true }, select: { id: true } });
+  if (models.length !== modelIds.length) throw httpError(400, 'One or more selected phone models are missing or inactive.');
+
+  const receipt = await prisma.$transaction(async (tx) => {
+    // Serialize identifier claims across all three identifier columns, so a serial cannot
+    // accidentally duplicate an IMEI (including when two receipts arrive concurrently).
+    const identifiers = [...new Set(phones.flatMap((item) => [item.serialNumber, item.imei, item.imei2].filter(Boolean)))].sort();
+    for (const identifier of identifiers) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`;
+    }
+    const duplicate = await tx.phone.findFirst({ where: { OR: identifiers.flatMap((identifier) => [
+      { serialNumber: identifier }, { imei: identifier }, { imei2: identifier },
+    ]) }, select: { serialNumber: true, imei: true, imei2: true } });
+    if (duplicate) throw httpError(409, 'A serial number or IMEI is already registered. Check all identifiers and try again.');
+    const createdReceipt = await tx.phoneReceipt.create({ data: {
+      supplier,
+      receivedAt,
+      reference: cleanText(req.body.reference, 180) || null,
+      notes: cleanText(req.body.notes, 2000) || null,
+      receivedById: req.user.id,
+    } });
+    const phoneRows = phones.map(({ index, ...item }) => ({ ...item, receiptId: createdReceipt.id, receivedAt, status: 'AVAILABLE' }));
+    await tx.phone.createMany({ data: phoneRows });
+    const savedPhones = await tx.phone.findMany({ where: { receiptId: createdReceipt.id }, select: { id: true, status: true } });
+    if (savedPhones.length !== phoneRows.length) throw httpError(500, 'Receipt could not be recorded completely.');
+    await tx.phoneMovement.createMany({ data: savedPhones.map((phone) => ({ phoneId: phone.id, action: 'RECEIVED', actorId: req.user.id, previousStatus: 'AVAILABLE', newStatus: 'AVAILABLE', notes: `Receipt ${createdReceipt.id}` })) });
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_STOCK_RECEIVED', resourceType: 'PhoneReceipt', resourceId: createdReceipt.id, after: { supplier, receivedAt, quantity: savedPhones.length, reference: createdReceipt.reference } });
+    return { ...createdReceipt, quantity: savedPhones.length };
+  }, { maxWait: 10000, timeout: 30000 });
+  res.status(201).json({ receipt });
+}));
+
+router.get('/receipts', requireRole('ADMIN'), wrap(async (_req, res) => {
+  const receipts = await prisma.phoneReceipt.findMany({ orderBy: { receivedAt: 'desc' }, take: 100, include: { receivedBy: { select: { id: true, firstName: true, lastName: true } }, _count: { select: { phones: true } } } });
+  res.json({ data: receipts });
+}));
+
+router.get('/agents', wrap(async (req, res) => {
+  const scope = await getAgentScope(req);
+  const agents = await prisma.agent.findMany({ where: { ...scope, status: 'ACTIVE', isOnHold: false, isDemo: false }, orderBy: [{ name: 'asc' }, { id: 'asc' }], select: agentSelect(), take: 1000 });
+  const agentIds = agents.map((agent) => agent.id);
+  const allocated = agentIds.length ? await prisma.phone.groupBy({ by: ['holderAgentId'], where: { holderAgentId: { in: agentIds }, status: 'ASSIGNED' }, _count: { _all: true } }) : [];
+  const counts = new Map(allocated.map((row) => [row.holderAgentId, row._count._all]));
+  res.json({ data: agents.map((agent) => ({ ...agent, phoneCount: counts.get(agent.id) || 0, allocationLimit: agentAllocationLimit() })) });
+}));
+
+router.get('/champions', wrap(async (req, res) => {
+  let where = {};
+  if (req.user.role === 'TC') where = { tcId: req.user.id };
+  if (req.user.role === 'PHONE_CHAMPION') where = { championId: req.user.id };
+  const assignments = await prisma.phoneChampionAssignment.findMany({
+    where: { ...where, ...(req.query.includeInactive === 'true' && req.user.role === 'ADMIN' ? {} : { isActive: true }) },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      tc: { select: { id: true, firstName: true, lastName: true, email: true } },
+      champion: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, isActive: true } },
+      territory: { select: { id: true, name: true, type: true } },
+    },
+  });
+  res.json({ data: assignments });
+}));
+
+router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
+  const firstName = cleanText(req.body.firstName, 100);
+  const lastName = cleanText(req.body.lastName, 100);
+  const email = cleanText(req.body.email, 254).toLowerCase();
+  const phoneNumber = cleanText(req.body.phoneNumber, 40) || null;
+  const territoryId = cleanText(req.body.territoryId, 80);
+  if (!firstName || !lastName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !territoryId) throw httpError(400, 'First name, last name, valid email and assigned territory are required.');
+  const territory = await prisma.territory.findUnique({ where: { id: territoryId }, select: { id: true, name: true, type: true, isActive: true } });
+  if (!territory || !territory.isActive) throw httpError(400, 'Choose an active territory.');
+
+  let tcId = req.user.id;
+  if (req.user.role === 'ADMIN' && req.body.tcId) tcId = cleanText(req.body.tcId, 80);
+  const tc = await prisma.user.findUnique({ where: { id: tcId }, select: { id: true, role: true, isActive: true } });
+  if (!tc || tc.role !== 'TC' || !tc.isActive) throw httpError(400, 'Choose an active TC.');
+  const tcAssignments = await prisma.tcTerritoryAssignment.findMany({ where: { tcId, isActive: true }, select: { territoryId: true } });
+  const assignedIds = new Set(tcAssignments.map((item) => item.territoryId));
+  const withinTcArea = await isTerritoryWithinAssignments(prisma, territory.id, assignedIds);
+  if (!withinTcArea) throw httpError(403, 'The selected territory is outside the TC’s active assignments.');
+
+  const usernameBase = email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 36) || 'champion';
+  const possibleMatches = await prisma.user.findMany({
+    where: { OR: [{ email: { equals: email, mode: 'insensitive' } }, ...(phoneNumber ? [{ phoneNumber }] : [])] },
+    select: { id: true, username: true, email: true, role: true, isActive: true, firstName: true, lastName: true, phoneNumber: true },
+  });
+  if (possibleMatches.length > 1) throw httpError(409, 'The email and phone number match different existing accounts. Ask an administrator to review them; no duplicate account was created.');
+  const conflicting = possibleMatches.find((user) => user.role !== 'PHONE_CHAMPION');
+  if (conflicting) throw httpError(409, 'An account already matches this email or phone number with another role. No duplicate account was created. Ask an administrator to review it.');
+  const existingChampion = possibleMatches[0] || null;
+  if (existingChampion && !existingChampion.isActive) throw httpError(409, 'A matching Phone Champion account is inactive. An administrator must reactivate it before assignment.');
+  if (existingChampion && existingChampion.email.toLowerCase() !== email) throw httpError(409, 'The phone number belongs to a Phone Champion account with a different email. Ask an administrator to review the account; no duplicate was created.');
+  const existingAssignment = existingChampion ? await prisma.phoneChampionAssignment.findFirst({ where: { championId: existingChampion.id, isActive: true } }) : null;
+  if (existingAssignment) throw httpError(409, 'This Champion already has an active territory assignment. End that assignment before registering or assigning them again.');
+
+  let temporaryPassword = null;
+  let champion = existingChampion;
+  const assignment = await prisma.$transaction(async (tx) => {
+    if (!champion) {
+      temporaryPassword = crypto.randomBytes(15).toString('base64url');
+      const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+      champion = await tx.user.create({ data: {
+        username: `${usernameBase}-${crypto.randomBytes(3).toString('hex')}`,
+        email,
+        phoneNumber,
+        passwordHash,
+        mustChangePassword: true,
+        passwordResetExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        role: 'PHONE_CHAMPION',
+        firstName,
+        lastName,
+      }, select: { id: true, username: true, email: true, role: true, firstName: true, lastName: true, phoneNumber: true } });
+    }
+    const createdAssignment = await tx.phoneChampionAssignment.create({ data: { tcId, championId: champion.id, territoryId, assignedById: req.user.id } });
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_CHAMPION_ASSIGNED', resourceType: 'PhoneChampionAssignment', resourceId: createdAssignment.id, after: { tcId, championId: champion.id, territoryId }, context: { accountCreated: !existingChampion } });
+    return createdAssignment;
+  }, { maxWait: 10000, timeout: 30000 });
+  res.status(existingChampion ? 200 : 201).json({ champion, assignment, ...(temporaryPassword ? { temporaryPassword, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() } : {}) });
+}));
+
+router.post('/champions/:assignmentId/deactivate', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
+  const assignment = await prisma.phoneChampionAssignment.findUnique({ where: { id: req.params.assignmentId } });
+  if (!assignment || !assignment.isActive) throw httpError(404, 'Active Champion assignment not found.');
+  if (req.user.role === 'TC' && assignment.tcId !== req.user.id) throw httpError(403, 'You can only manage Champions assigned to you.');
+  const [heldPhones, pendingTransfers] = await Promise.all([
+    prisma.phone.count({ where: { holderUserId: assignment.championId, status: 'ASSIGNED' } }),
+    prisma.phoneTransfer.count({ where: { recipientUserId: assignment.championId, status: 'PENDING' } }),
+  ]);
+  if (heldPhones || pendingTransfers) throw httpError(409, `Move or return the Champion’s ${heldPhones} held phone${heldPhones === 1 ? '' : 's'} and resolve ${pendingTransfers} pending transfer${pendingTransfers === 1 ? '' : 's'} before ending this assignment.`);
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.phoneChampionAssignment.update({ where: { id: assignment.id }, data: { isActive: false, endedAt: new Date() } });
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_CHAMPION_UNASSIGNED', resourceType: 'PhoneChampionAssignment', resourceId: result.id, before: assignment, after: result });
+    return result;
+  });
+  res.json(updated);
+}));
+
+router.get('/users', wrap(async (req, res) => {
+  if (req.user.role === 'PHONE_CHAMPION') return res.json({ data: [] });
+  const where = req.user.role === 'ADMIN'
+    ? { role: { in: ['TC', 'PHONE_CHAMPION'] }, isActive: true }
+    : { role: 'PHONE_CHAMPION', isActive: true, phoneChampionAssignmentsAsChampion: { some: { tcId: req.user.id, isActive: true } } };
+  const users = await prisma.user.findMany({ where, select: { id: true, role: true, firstName: true, lastName: true, email: true, phoneNumber: true }, orderBy: [{ role: 'asc' }, { lastName: 'asc' }, { firstName: 'asc' }], take: 500 });
+  res.json({ data: users });
+}));
+
+router.get('/inventory', wrap(async (req, res) => {
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedLimit = Number.parseInt(req.query.limit, 10);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
+  const where = await inventoryWhere(req);
+  if (req.query.status) {
+    const status = cleanText(req.query.status, 40).toUpperCase();
+    if (!['AVAILABLE', 'ASSIGNED', 'SOLD', 'RETURNED', 'DAMAGED', 'LOST', 'UNDER_INVESTIGATION'].includes(status)) throw httpError(400, 'Choose a valid inventory status.');
+    where.status = status;
+  }
+  if (req.query.modelId) where.modelId = cleanText(req.query.modelId, 80);
+  if (req.query.holderUserId) where.holderUserId = cleanText(req.query.holderUserId, 80);
+  if (req.query.agentId) where.holderAgentId = cleanText(req.query.agentId, 80);
+  if (req.query.holderRole) {
+    const holderRole = cleanText(req.query.holderRole, 40).toUpperCase();
+    if (!['ORGANIZATION', 'TC', 'PHONE_CHAMPION', 'AGENT'].includes(holderRole)) throw httpError(400, 'Choose a valid holder type.');
+    if (holderRole === 'ORGANIZATION') { where.holderUserId = null; where.holderAgentId = null; }
+    else if (holderRole === 'AGENT') where.holderAgentId = { not: null };
+    else { where.holderAgentId = null; where.holderUser = { is: { role: holderRole } }; }
+  }
+  if (req.query.transferStatus) {
+    const transferStatus = cleanText(req.query.transferStatus, 40).toUpperCase();
+    if (!['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(transferStatus)) throw httpError(400, 'Choose a valid transfer status.');
+    where.transferItems = { some: { transfer: { is: { status: transferStatus } } } };
+  }
+  const fromDate = parseDate(req.query.fromDate);
+  const toDate = endOfDate(req.query.toDate);
+  if (req.query.fromDate && !fromDate) throw httpError(400, 'fromDate must be a valid date.');
+  if (req.query.toDate && !toDate) throw httpError(400, 'toDate must be a valid date.');
+  if (fromDate || toDate) where.receivedAt = { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) };
+  const search = cleanText(req.query.search, 120);
+  if (search) where.AND = [...(where.AND || []), { OR: [
+    { serialNumber: { contains: search, mode: 'insensitive' } },
+    { imei: { contains: search } },
+    { imei2: { contains: search } },
+    { model: { is: { brand: { contains: search, mode: 'insensitive' } } } },
+    { model: { is: { name: { contains: search, mode: 'insensitive' } } } },
+    ...(req.user.role === 'ADMIN' ? [{ holderUser: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }] } } }] : []),
+    ...(req.user.role === 'ADMIN' ? [{ holderAgent: { is: { OR: [{ name: { contains: search, mode: 'insensitive' } }, { agentId: { contains: search, mode: 'insensitive' } }] } } }] : []),
+  ] }];
+  const [total, data] = await Promise.all([
+    prisma.phone.count({ where }),
+    prisma.phone.findMany({ where, include: { model: true, receipt: { select: { supplier: true, reference: true, receivedAt: true } }, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } }, pendingTransfer: { select: { id: true, status: true, requestedAt: true } } }, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+  ]);
+  res.json({ data, total, page, limit, pages: Math.ceil(total / limit) });
+}));
+
+router.get('/inventory/:id/history', wrap(async (req, res) => {
+  const where = await inventoryWhere(req);
+  const phone = await prisma.phone.findFirst({ where: { AND: [where, { id: req.params.id }] }, include: { model: true, receipt: true, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } } } });
+  if (!phone) throw httpError(404, 'Phone not found in your authorized inventory.');
+  const movements = await prisma.phoneMovement.findMany({ where: { phoneId: phone.id }, include: { actor: { select: { id: true, role: true, firstName: true, lastName: true } }, fromUser: { select: { id: true, role: true, firstName: true, lastName: true } }, toUser: { select: { id: true, role: true, firstName: true, lastName: true } }, fromAgent: { select: { id: true, agentId: true, name: true } }, toAgent: { select: { id: true, agentId: true, name: true } } }, orderBy: { createdAt: 'asc' } });
+  res.json({ phone, movements });
+}));
+
+router.patch('/inventory/:id/status', requireRole('ADMIN'), wrap(async (req, res) => {
+  const allowed = new Set(['RETURNED', 'DAMAGED', 'LOST', 'UNDER_INVESTIGATION', 'AVAILABLE']);
+  const status = cleanText(req.body.status, 40).toUpperCase();
+  if (!allowed.has(status)) throw httpError(400, 'Choose a supported inventory status.');
+  const note = cleanText(req.body.note, 1000) || null;
+  const updated = await prisma.$transaction(async (tx) => {
+    const before = await tx.phone.findUnique({ where: { id: req.params.id } });
+    if (!before) throw httpError(404, 'Phone not found.');
+    if (before.pendingTransferId) throw httpError(409, 'Resolve the pending transfer before changing this phone status.');
+    if (before.status === 'SOLD') throw httpError(409, 'A sold phone cannot be returned to stock through this action.');
+    if (status === 'AVAILABLE' && !['RETURNED', 'DAMAGED', 'UNDER_INVESTIGATION'].includes(before.status)) throw httpError(409, 'Only returned or reviewed stock can be marked available.');
+    const data = { status, ...(status === 'RETURNED' || status === 'AVAILABLE' ? { holderUserId: null, holderAgentId: null } : {}) };
+    const phone = await tx.phone.update({ where: { id: before.id }, data });
+    await tx.phoneMovement.create({ data: { phoneId: phone.id, action: status === 'RETURNED' ? 'RETURNED' : 'STATUS_UPDATED', fromUserId: before.holderUserId, fromAgentId: before.holderAgentId, actorId: req.user.id, previousStatus: before.status, newStatus: status, notes: note } });
+    await writeAudit(tx, { actorId: req.user.id, action: `PHONE_${status}`, resourceType: 'Phone', resourceId: phone.id, before, after: phone, context: { note } });
+    return phone;
+  });
+  res.json(updated);
+}));
+
+function validateTransferReason(value) { return cleanText(value, 1000) || null; }
+
+async function checkRecipientUser(req, recipient, client = prisma) {
+  if (!recipient || !recipient.isActive) throw httpError(404, 'Active recipient account not found.');
+  if (!['TC', 'PHONE_CHAMPION'].includes(recipient.role)) throw httpError(400, 'Phone transfers can only be sent to a TC or Phone Champion account.');
+  if (recipient.role === 'TC') {
+    const activeAreas = await client.tcTerritoryAssignment.count({ where: { tcId: recipient.id, isActive: true, territory: { is: { isActive: true } } } });
+    if (!activeAreas) throw httpError(409, 'This TC has no active territory assignment and cannot receive stock yet.');
+  } else {
+    const assignment = await client.phoneChampionAssignment.findFirst({ where: { championId: recipient.id, isActive: true }, select: { tcId: true } });
+    if (!assignment) throw httpError(409, 'This Phone Champion has no active territory assignment and cannot receive stock yet.');
+  }
+  if (req.user.role === 'ADMIN') return;
+  if (req.user.role === 'TC') {
+    if (recipient.role !== 'PHONE_CHAMPION') throw httpError(403, 'TCs can send user transfers only to their assigned Phone Champions.');
+    const assignment = await client.phoneChampionAssignment.findFirst({ where: { tcId: req.user.id, championId: recipient.id, isActive: true }, select: { id: true } });
+    if (!assignment) throw httpError(403, 'This Phone Champion is not assigned to you.');
+    return;
+  }
+  throw httpError(403, 'Phone Champions can distribute stock to Agents, not other users.');
+}
+
+router.post('/transfers', wrap(async (req, res) => {
+  const ids = Array.isArray(req.body.phoneIds) ? [...new Set(req.body.phoneIds.map((id) => cleanText(id, 80)).filter(Boolean))] : [];
+  if (!ids.length || ids.length > 100) throw httpError(400, 'Select between 1 and 100 individual phones.');
+  const recipientUserId = cleanText(req.body.recipientUserId, 80) || null;
+  const recipientAgentId = cleanText(req.body.recipientAgentId, 80) || null;
+  if (Boolean(recipientUserId) === Boolean(recipientAgentId)) throw httpError(400, 'Choose exactly one recipient: a TC/Champion account or an Agent.');
+  const reason = validateTransferReason(req.body.reason);
+  const result = await prisma.$transaction(async (tx) => {
+    const phones = await tx.phone.findMany({ where: { id: { in: ids }, pendingTransferId: null }, orderBy: { id: 'asc' } });
+    if (phones.length !== ids.length) throw httpError(409, 'One or more phones are missing or already reserved by another transfer.');
+    const senderUserId = phones[0].holderUserId || null;
+    const senderAgentId = phones[0].holderAgentId || null;
+    if (senderAgentId || phones.some((phone) => phone.holderUserId !== senderUserId || phone.holderAgentId !== senderAgentId)) throw httpError(409, 'A transfer must contain phones from one current holder. Agents cannot initiate transfers.');
+    if (req.user.role !== 'ADMIN' && senderUserId !== req.user.id) throw httpError(403, 'You can only transfer phones currently held by your account.');
+    if (req.user.role === 'ADMIN' && senderUserId !== null) throw httpError(403, 'Administrators can transfer central stock only. Stock held by a TC or Champion must be transferred by that holder.');
+    if (phones.some((phone) => !['AVAILABLE', 'ASSIGNED'].includes(phone.status))) throw httpError(409, 'Only available or assigned phones can be transferred.');
+
+    let recipientAgent = null;
+    let recipientUser = null;
+    if (recipientUserId) {
+      recipientUser = await tx.user.findUnique({ where: { id: recipientUserId }, select: { id: true, role: true, isActive: true } });
+      await checkRecipientUser(req, recipientUser, tx);
+    } else {
+      recipientAgent = await tx.agent.findUnique({ where: { id: recipientAgentId }, select: { id: true, name: true, agentId: true, territoryId: true, sectorId: true, cellId: true, villageId: true, status: true, isOnHold: true, isDemo: true } });
+      if (!recipientAgent || recipientAgent.status !== 'ACTIVE' || recipientAgent.isOnHold || recipientAgent.isDemo) throw httpError(404, 'Choose an active, non-demo Agent who is not on hold.');
+      if (!(await canAccessAgent(req, recipientAgent, tx))) throw httpError(403, 'This Agent is outside your phone distribution assignment.');
+      if (req.user.role === 'ADMIN') throw httpError(403, 'Admins must route phones through a TC or Phone Champion.');
+      await tx.$queryRaw`SELECT "id" FROM "Agent" WHERE "id" = ${recipientAgent.id}::uuid FOR UPDATE`;
+      const allocationLimit = agentAllocationLimit();
+      const alreadyHeld = await tx.phone.count({ where: { holderAgentId: recipientAgent.id, status: 'ASSIGNED' } });
+      if (alreadyHeld + phones.length > allocationLimit) throw httpError(409, `This Agent can hold up to ${allocationLimit} phones; ${alreadyHeld} are already assigned.`);
+    }
+
+    const immediateHandoff = Boolean(recipientAgent);
+    const transfer = await tx.phoneTransfer.create({ data: {
+      status: immediateHandoff ? 'ACCEPTED' : 'PENDING',
+      senderUserId,
+      recipientUserId,
+      recipientAgentId,
+      requestedById: req.user.id,
+      ...(immediateHandoff ? { reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: 'Distributor confirmed the physical handoff.' } : {}),
+      reason,
+    } });
+    await tx.phoneTransferItem.createMany({ data: phones.map((phone) => ({ transferId: transfer.id, phoneId: phone.id })) });
+    for (const phone of phones) {
+      const reserved = await tx.phone.updateMany({
+        where: { id: phone.id, pendingTransferId: null, holderUserId: senderUserId, holderAgentId: null, status: phone.status },
+        data: immediateHandoff ? { pendingTransferId: transfer.id } : { pendingTransferId: transfer.id },
+      });
+      if (reserved.count !== 1) throw httpError(409, 'A phone changed holder while this transfer was being created. Refresh inventory and retry.');
+    }
+    if (immediateHandoff) {
+      for (const phone of phones) {
+        await tx.phone.update({ where: { id: phone.id }, data: { holderUserId: null, holderAgentId: recipientAgent.id, pendingTransferId: null, status: 'ASSIGNED' } });
+        await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'DISTRIBUTED_TO_AGENT', fromUserId: phone.holderUserId, toAgentId: recipientAgent.id, actorId: req.user.id, transferId: transfer.id, previousStatus: phone.status, newStatus: 'ASSIGNED', notes: reason } });
+      }
+    } else {
+      await tx.phoneMovement.createMany({ data: phones.map((phone) => ({ phoneId: phone.id, action: 'TRANSFER_REQUESTED', fromUserId: senderUserId, toUserId: recipientUser.id, actorId: req.user.id, transferId: transfer.id, previousStatus: phone.status, newStatus: phone.status, notes: reason })) });
+    }
+    await writeAudit(tx, { actorId: req.user.id, action: immediateHandoff ? 'PHONE_DISTRIBUTED_TO_AGENT' : 'PHONE_TRANSFER_REQUESTED', resourceType: 'PhoneTransfer', resourceId: transfer.id, after: { status: transfer.status, senderUserId, recipientUserId, recipientAgentId, phoneIds: ids }, context: { reason } });
+    const complete = await tx.phoneTransfer.findUnique({ where: { id: transfer.id }, include: { items: { include: { phone: { include: { model: true } } } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+    return complete;
+  }, { maxWait: 10000, timeout: 30000 });
+  if (result.recipientUserId && result.status === 'PENDING') publish(result.recipientUserId, 'transfer', { transferId: result.id, status: result.status });
+  publish(result.requestedById, 'transfer', { transferId: result.id, status: result.status });
+  res.status(201).json({ transfer: result, recipientAcknowledgement: result.recipientAgentId ? 'Distributor-confirmed handoff' : 'Recipient acceptance required' });
+}));
+
+router.get('/transfers', wrap(async (req, res) => {
+  const where = req.user.role === 'ADMIN' ? {} : { OR: [
+    { requestedById: req.user.id },
+    { recipientUserId: req.user.id },
+    ...(req.user.role === 'TC' ? [{ recipientAgent: { is: await getAgentScope(req) } }] : []),
+    ...(req.user.role === 'PHONE_CHAMPION' ? [{ recipientAgent: { is: await getAgentScope(req) } }] : []),
+  ] };
+  if (req.query.status) where.status = cleanText(req.query.status, 40).toUpperCase();
+  const transfers = await prisma.phoneTransfer.findMany({ where, orderBy: { requestedAt: 'desc' }, take: 200, include: { items: { include: { phone: { include: { model: true } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: { id: true, agentId: true, name: true } }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+  res.json({ data: transfers });
+}));
+
+router.post('/transfers/:id/accept', wrap(async (req, res) => {
+  if (!['TC', 'PHONE_CHAMPION'].includes(req.user.role)) throw httpError(403, 'Only the receiving TC or Phone Champion can accept this transfer.');
+  const transfer = await prisma.$transaction(async (tx) => {
+    const before = await tx.phoneTransfer.findUnique({ where: { id: req.params.id }, include: { items: { include: { phone: true } } } });
+    if (!before || before.status !== 'PENDING' || before.recipientUserId !== req.user.id) throw httpError(409, 'This transfer is unavailable, already reviewed, or assigned to another recipient.');
+    const claimed = await tx.phoneTransfer.updateMany({ where: { id: before.id, status: 'PENDING', recipientUserId: req.user.id }, data: { status: 'ACCEPTED', reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: cleanText(req.body.note, 1000) || null } });
+    if (claimed.count !== 1) throw httpError(409, 'This transfer was already reviewed.');
+    for (const item of before.items) {
+      const phone = item.phone;
+      const changed = await tx.phone.updateMany({ where: { id: phone.id, pendingTransferId: before.id, holderUserId: before.senderUserId, holderAgentId: null }, data: { holderUserId: req.user.id, holderAgentId: null, pendingTransferId: null, status: 'ASSIGNED' } });
+      if (changed.count !== 1) throw httpError(409, 'A reserved phone changed before acceptance; this transfer was not completed.');
+      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'TRANSFER_ACCEPTED', fromUserId: phone.holderUserId, toUserId: req.user.id, actorId: req.user.id, transferId: before.id, previousStatus: phone.status, newStatus: 'ASSIGNED', notes: before.reason } });
+    }
+    const updated = await tx.phoneTransfer.findUnique({ where: { id: before.id }, include: { items: { include: { phone: { include: { model: true } } } }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_TRANSFER_ACCEPTED', resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status }, after: { status: 'ACCEPTED' } });
+    return updated;
+  }, { maxWait: 10000, timeout: 30000 });
+  publish(transfer.requestedById, 'transfer', { transferId: transfer.id, status: transfer.status });
+  publish(transfer.recipientUserId, 'transfer', { transferId: transfer.id, status: transfer.status });
+  res.json({ transfer });
+}));
+
+router.post('/transfers/:id/reject', wrap(async (req, res) => {
+  const result = await reviewPendingTransfer(req, 'REJECTED');
+  res.json(result);
+}));
+
+router.post('/transfers/:id/cancel', wrap(async (req, res) => {
+  const transfer = await prisma.phoneTransfer.findUnique({ where: { id: req.params.id }, select: { requestedById: true } });
+  if (!transfer || (req.user.role !== 'ADMIN' && transfer.requestedById !== req.user.id)) throw httpError(404, 'Transfer not found.');
+  const result = await reviewPendingTransfer(req, 'CANCELLED');
+  res.json(result);
+}));
+
+async function reviewPendingTransfer(req, status) {
+  const result = await prisma.$transaction(async (tx) => {
+    const before = await tx.phoneTransfer.findUnique({ where: { id: req.params.id }, include: { items: { include: { phone: true } } } });
+    if (!before || before.status !== 'PENDING') throw httpError(409, 'This transfer is unavailable or already reviewed.');
+    if (status === 'REJECTED' && before.recipientUserId !== req.user.id) throw httpError(403, 'Only the receiving account can reject this transfer.');
+    if (status === 'CANCELLED' && req.user.role !== 'ADMIN' && before.requestedById !== req.user.id) throw httpError(403, 'Only the sender can cancel this transfer.');
+    const changed = await tx.phoneTransfer.updateMany({ where: { id: before.id, status: 'PENDING' }, data: { status, reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: cleanText(req.body.note, 1000) || null } });
+    if (changed.count !== 1) throw httpError(409, 'This transfer was already reviewed.');
+    const released = await tx.phone.updateMany({ where: { pendingTransferId: before.id }, data: { pendingTransferId: null } });
+    if (released.count !== before.items.length) throw httpError(409, 'The phone reservation could not be released consistently.');
+    await tx.phoneMovement.createMany({ data: before.items.map(({ phone }) => ({
+      phoneId: phone.id,
+      action: status === 'REJECTED' ? 'TRANSFER_REJECTED' : 'TRANSFER_CANCELLED',
+      fromUserId: phone.holderUserId,
+      toUserId: phone.holderUserId,
+      actorId: req.user.id,
+      transferId: before.id,
+      previousStatus: phone.status,
+      newStatus: phone.status,
+      notes: cleanText(req.body.note, 1000) || before.reason,
+    })) });
+    const updated = await tx.phoneTransfer.findUnique({ where: { id: before.id }, include: { items: { include: { phone: { include: { model: true } } } }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+    await writeAudit(tx, { actorId: req.user.id, action: `PHONE_TRANSFER_${status}`, resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status }, after: { status }, context: { note: updated.reviewNote } });
+    return updated;
+  }, { maxWait: 10000, timeout: 30000 });
+  if (result.requestedById) publish(result.requestedById, 'transfer', { transferId: result.id, status: result.status });
+  if (result.recipientUserId) publish(result.recipientUserId, 'transfer', { transferId: result.id, status: result.status });
+  return { transfer: result };
+}
+
+router.get('/audit', requireRole('ADMIN'), wrap(async (req, res) => {
+  const requestedLimit = Number.parseInt(req.query.limit, 10);
+  const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 200) : 100;
+  const where = {};
+  const action = cleanText(req.query.action, 80);
+  const resourceType = cleanText(req.query.resourceType, 80);
+  if (action) where.action = action;
+  if (resourceType) where.resourceType = resourceType;
+  const fromDate = parseDate(req.query.fromDate);
+  const toDate = endOfDate(req.query.toDate);
+  if (req.query.fromDate && !fromDate) throw httpError(400, 'fromDate must be a valid date.');
+  if (req.query.toDate && !toDate) throw httpError(400, 'toDate must be a valid date.');
+  if (fromDate || toDate) where.createdAt = { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) };
+  const search = cleanText(req.query.search, 120);
+  if (search) where.OR = [
+    { action: { contains: search, mode: 'insensitive' } },
+    { resourceType: { contains: search, mode: 'insensitive' } },
+    { resourceId: { contains: search, mode: 'insensitive' } },
+    { actor: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }] } } },
+  ];
+  const events = await prisma.phoneAuditEvent.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit, include: { actor: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+  res.json({ data: events });
+}));
+
+module.exports = router;

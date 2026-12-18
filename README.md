@@ -1,6 +1,6 @@
 # DDIN TC Daily Tool
 
-This application manages TC assignments, agent registration, GPS-verified field visits, photo evidence and visit reports. PostgreSQL stores the operational data. The browser application is a PWA for TC field work and can save visits to a device while disconnected.
+This application manages TC assignments, agent registration, GPS-verified field visits, photo evidence and visit reports. It also includes Macye Macye Phone Distribution for partner phone stock intake, accountable transfers and inventory history. PostgreSQL stores the operational data. The browser application is a PWA for TC field work and includes the role-restricted phone distribution portal.
 
 ## Services
 
@@ -11,9 +11,12 @@ This application manages TC assignments, agent registration, GPS-verified field 
 | AgentsService (`backend/AgentsService`) | Agents, territories, TC assignments and location history | 3002 |
 | VisitsService (`backend/VisitsService`) | GPS check-in, photos, reports, check-out and visit history | 3003 |
 | ReportsService (`backend/ReportsService`) | Dashboards, reports, CSV exports, audit logs and system settings | 3004 |
+| PhoneDistributionService (`backend/PhoneDistributionService`) | Phone models, stock receipts, inventory, transfers, Phone Champion assignments, audit and partner integration API | 3005 |
 | Frontend (`frontend/`) | React PWA served by Nginx | 5173 (dev) / 8080 (Compose) |
 
 All backend services, shared code, scripts and the schema in `backend/prisma/schema.prisma` live under `backend/`; the frontend builds from `frontend/` and only needs the API Gateway. Each folder includes its own run instructions for operating independently. The root `compose.yaml` can still orchestrate both folders. PostgreSQL is external to Compose. The current visit-photo volume is local to one Docker host.
+
+The Phone Distribution service reuses the existing DDIN login and database while maintaining separate phone stock workflows and a `PHONE_CHAMPION` role. Administrators manage phone models and receipts; TCs and Phone Champions can receive stock and hand phones to in-scope Agents. User-to-user transfers reserve inventory until recipient acceptance, while Agent handoffs are recorded as distributor-confirmed because Agents do not have portal access. The Agent cap defaults to two current assigned phones; sold and returned phones free a slot. See [the Phone Distribution service guide](backend/PhoneDistributionService/README.md) for lifecycle rules, API endpoints, partner signatures, environment values and deployment notes. The partner sales contract is provisional until the partner provides its final API documentation.
 
 ## Offline field workflow
 
@@ -62,7 +65,7 @@ Compose runs the one-shot `db-migrate` service before starting the API services.
 ## Local setup
 
 1. Copy `.env.example` to `.env` and set `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `PII_ENCRYPTION_KEY` and the browser-facing `FRONTEND_URL`. Generate the PII key with `openssl rand -base64 32`, store it in a secrets manager and keep a secure backup. Use separate random JWT secrets outside development. Ensure the database hostname is reachable from the containers, and enable TLS for hosted PostgreSQL.
-2. Install the shared backend dependencies with `npm ci --prefix backend`, then install each service package and the frontend package with `npm ci --prefix backend/ApiGateway`, `npm ci --prefix backend/AuthService`, `npm ci --prefix backend/AgentsService`, `npm ci --prefix backend/VisitsService`, `npm ci --prefix backend/ReportsService` and `npm ci --prefix frontend`.
+2. Install the shared backend dependencies with `npm ci --prefix backend`, then install each service package and the frontend package with `npm ci --prefix backend/ApiGateway`, `npm ci --prefix backend/AuthService`, `npm ci --prefix backend/AgentsService`, `npm ci --prefix backend/VisitsService`, `npm ci --prefix backend/ReportsService`, `npm ci --prefix backend/PhoneDistributionService` and `npm ci --prefix frontend`.
 3. Apply pending migrations to the selected database:
 
    ```bash

@@ -1,6 +1,6 @@
 # DDIN TC backend
 
-This folder contains the API Gateway, Auth, Agents, Visits and Reports services, shared backend modules, Prisma schema and migrations, import data, and Docker files. The backend builds and runs from this folder without reading frontend or repository-root files. PostgreSQL remains an external dependency and must be reachable from the containers.
+This folder contains the API Gateway, Auth, Agents, Visits, Reports and Macye Macye Phone Distribution services, shared backend modules, Prisma schema and migrations, import data, and Docker files. The backend builds and runs from this folder without reading frontend or repository-root files. PostgreSQL remains an external dependency and must be reachable from the containers. See [PhoneDistributionService/README.md](PhoneDistributionService/README.md) for phone stock rules, permissions and the provisional partner API contract.
 
 ## Run the backend with Docker
 
@@ -25,7 +25,7 @@ The `seed:demo-gasabo-agents` command creates three clearly labeled demo agents 
 ## Backend contents
 
 - `ApiGateway/` routes browser requests to the backend services.
-- `AuthService/`, `AgentsService/`, `VisitsService/` and `ReportsService/` hold their service source and package manifests.
+- `AuthService/`, `AgentsService/`, `VisitsService/`, `ReportsService/` and `PhoneDistributionService/` hold service source and package manifests.
 - `shared/`, `prisma/`, `scripts/` and `data/` contain modules and inputs used by the backend; they are all inside this folder.
 - `compose.yaml` and the service Dockerfiles build the backend independently of the frontend.
 

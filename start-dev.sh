@@ -21,7 +21,7 @@ echo "Starting all services..."
 echo ""
 
 # Avoid terminating unrelated processes that happen to use application ports.
-for port in 3000 3001 3002 3003 3004 5173; do
+for port in 3000 3001 3002 3003 3004 3005 5173; do
   if command -v lsof >/dev/null 2>&1 && lsof -ti:"$port" >/dev/null 2>&1; then
     echo "Port $port is already in use. Stop that service before starting this stack."
     exit 1
@@ -40,6 +40,9 @@ echo "Starting VisitsService on port 3003..."
 
 echo "Starting ReportsService on port 3004..."
 (cd "$PROJECT_DIR/backend/ReportsService" && PORT=3004 node src/server.js) &
+
+echo "Starting PhoneDistributionService on port 3005..."
+(cd "$PROJECT_DIR/backend/PhoneDistributionService" && PORT=3005 node src/server.js) &
 
 sleep 2
 
@@ -61,6 +64,7 @@ echo "  AuthService:     http://localhost:3001"
 echo "  AgentsService:   http://localhost:3002"
 echo "  VisitsService:   http://localhost:3003"
 echo "  ReportsService:  http://localhost:3004"
+echo "  PhoneDistributionService: http://localhost:3005"
 echo ""
 echo "Press Ctrl+C to stop all services"
 echo ""

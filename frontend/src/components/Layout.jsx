@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown, FileBarChart2, FileClock, Inbox, Upload,
   LayoutDashboard, LogOut, Map, MapPinned, Menu, Settings2, ShieldCheck,
-  Activity, KeyRound, MessageCircle, UserRound, UsersRound, X
+  Activity, KeyRound, MessageCircle, Smartphone, UserRound, UsersRound, X
 } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { IREMBO_NETWORK, MOOLA_PLUS_NETWORK, useNetwork } from '../NetworkContext';
@@ -19,6 +19,7 @@ const primaryNav = [
   { label: 'Notifications', path: '/notifications', icon: Inbox, roles: ['TC'] },
   { label: 'WhatsApp groups', path: '/sector-groups', icon: MessageCircle, roles: ['TC'] },
   { label: 'Reports', path: '/reports', icon: FileBarChart2, roles: ['ADMIN', 'MANAGER', 'TC', 'CHAMPION'] },
+  { label: 'Macye Macye phones', path: '/phone-distribution', icon: Smartphone, roles: ['ADMIN', 'TC', 'PHONE_CHAMPION'] },
   { label: 'Request inbox', path: '/admin/requests', icon: Inbox, roles: ['ADMIN'] },
 ];
 
@@ -198,18 +199,20 @@ export default function Layout() {
     <section className="nav-section" key="Workspace">
       <p className="nav-section-label">Workspace</p>
       <div className="nav-items">
-        <NavLink to="/dashboard" className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
-          <LayoutDashboard size={18} strokeWidth={1.8} aria-hidden="true" />
-          <span>Overview</span>
-        </NavLink>
-        <div className="network-nav-subitems" aria-label="Overview networks">
-          {[{ value: IREMBO_NETWORK, label: 'Irembo' }, { value: MOOLA_PLUS_NETWORK, label: 'Moola Plus' }].map(({ value, label }) => (
-            <button key={value} type="button" className={`network-nav-item${network === value ? ' is-selected' : ''}`} aria-current={network === value ? 'true' : undefined}
-              onClick={() => { setNetwork(value); navigate('/dashboard'); setDrawerOpen(false); }}>
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
+        {role !== 'PHONE_CHAMPION' && <>
+          <NavLink to="/dashboard" className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
+            <LayoutDashboard size={18} strokeWidth={1.8} aria-hidden="true" />
+            <span>Overview</span>
+          </NavLink>
+          <div className="network-nav-subitems" aria-label="Overview networks">
+            {[{ value: IREMBO_NETWORK, label: 'Irembo' }, { value: MOOLA_PLUS_NETWORK, label: 'Moola Plus' }].map(({ value, label }) => (
+              <button key={value} type="button" className={`network-nav-item${network === value ? ' is-selected' : ''}`} aria-current={network === value ? 'true' : undefined}
+                onClick={() => { setNetwork(value); navigate('/dashboard'); setDrawerOpen(false); }}>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </>}
         {primaryNav.filter((item) => item.roles.includes(role)).map(({ label: itemLabel, path, icon: Icon }) => (
           <React.Fragment key={path}>
             <NavLink to={path} end={path === '/visits'} className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
@@ -293,13 +296,13 @@ export default function Layout() {
             </div>
           </div>
         </header>
-        {!['/admin/requests', '/notifications'].includes(location.pathname) && <div className="request-notification-host"><RequestNotifications role={mustChangePassword ? null : role} /></div>}
+        {!['/admin/requests', '/notifications'].includes(location.pathname) && <div className="request-notification-host"><RequestNotifications role={mustChangePassword || role === 'PHONE_CHAMPION' ? null : role} /></div>}
         <main className={`page-canvas${location.pathname === '/visits/new' ? ' visit-workflow-canvas' : ''}`}><Outlet /></main>
       </div>
       <nav className={`mobile-tabs${mustChangePassword ? ' mobile-tabs-single' : ''}`} aria-label="Quick navigation">
         {mustChangePassword ? <NavLink to="/profile" className={({ isActive }) => `mobile-tab${isActive ? ' is-active' : ''}`}><KeyRound size={19} /><span>Change password</span></NavLink> : <>
-          <NavLink to="/dashboard" className={({ isActive }) => `mobile-tab${isActive ? ' is-active' : ''}`}><LayoutDashboard size={19} /><span>Overview</span></NavLink>
-          {primaryNav.filter(({ label }) => label !== 'WhatsApp groups').map(({ label, path, icon: Icon }) => <NavLink key={path} to={path} className={({ isActive }) => `mobile-tab${isActive ? ' is-active' : ''}`}><Icon size={19} /><span>{label}</span></NavLink>)}
+          {role !== 'PHONE_CHAMPION' && <NavLink to="/dashboard" className={({ isActive }) => `mobile-tab${isActive ? ' is-active' : ''}`}><LayoutDashboard size={19} /><span>Overview</span></NavLink>}
+          {primaryNav.filter(({ label, roles: allowed }) => label !== 'WhatsApp groups' && allowed.includes(role)).map(({ label, path, icon: Icon }) => <NavLink key={path} to={path} className={({ isActive }) => `mobile-tab${isActive ? ' is-active' : ''}`}><Icon size={19} /><span>{label}</span></NavLink>)}
         </>}
       </nav>
     </div>

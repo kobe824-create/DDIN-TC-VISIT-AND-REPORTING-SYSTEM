@@ -30,6 +30,7 @@ import ProfilePage from './pages/ProfilePage';
 import TcNotifications from './pages/TcNotifications';
 import BulkImport from './pages/BulkImport';
 import SectorGroups from './pages/SectorGroups';
+import PhoneDistribution from './pages/PhoneDistribution';
 import NetworkNotice from './components/NetworkNotice';
 import { MOOLA_PLUS_NETWORK, useNetwork } from './NetworkContext';
 
@@ -40,7 +41,7 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
   if (!isAuthenticated) return <Navigate to="/login" />;
   if (user?.mustChangePassword && location.pathname !== '/profile') return <Navigate to="/profile" replace />;
   if (allowedRoles && !allowedRoles.includes(user?.role)) {
-    return <Navigate to={user?.role === 'AGENT' ? '/profile' : '/dashboard'} replace />;
+    return <Navigate to={user?.role === 'AGENT' ? '/profile' : user?.role === 'PHONE_CHAMPION' ? '/phone-distribution' : '/dashboard'} replace />;
   }
   return children;
 };
@@ -67,6 +68,7 @@ const AppRoutes = () => {
 
       {/* Protected routes with Layout */}
       <Route element={<Layout />}>
+        <Route path="/phone-distribution" element={<ProtectedRoute allowedRoles={['ADMIN', 'TC', 'PHONE_CHAMPION']}><PhoneDistribution /></ProtectedRoute>} />
         <Route path="/dashboard" element={<ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'TC', 'CHAMPION']}><Dashboard /></ProtectedRoute>} />
 
         {/* Visits */}
