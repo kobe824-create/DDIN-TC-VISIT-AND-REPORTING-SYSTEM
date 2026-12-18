@@ -3543,6 +3543,41 @@ html, body { background: var(--brand-ivory); color: var(--brand-black); }
   .agent-roster-download { width: 100%; }
   .agent-roster-download .btn { flex: 1 1 auto; }
 }
+
+.dashboard-daily-target {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 15px;
+  padding: 17px 20px;
+  border-left: 4px solid var(--brand-turquoise);
+}
+.dashboard-daily-target-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--brand-purple);
+  background: #f0edf8;
+}
+.dashboard-daily-target-copy { display: grid; min-width: 0; gap: 4px; }
+.dashboard-daily-target-copy h3 { margin: 0; color: var(--brand-indigo); font-size: 16px; font-weight: 700; letter-spacing: -.025em; }
+.dashboard-daily-target-copy > p { margin: 0; color: var(--brand-gray); font-size: 11px; }
+.dashboard-daily-target-progress { display: grid; max-width: 490px; gap: 5px; margin-top: 5px; }
+.dashboard-daily-target-progress > div { display: flex; justify-content: space-between; gap: 10px; color: var(--brand-gray); font-size: 10px; }
+.dashboard-daily-target-progress strong { color: var(--brand-indigo); font-variant-numeric: tabular-nums; }
+.dashboard-daily-target-track { display: block; height: 7px; overflow: hidden; border-radius: 99px; background: #eeeaf6; }
+.dashboard-daily-target-track > span { display: block; height: 100%; border-radius: inherit; background: var(--brand-purple); transition: width .2s ease; }
+.dashboard-daily-target-progress small, .dashboard-daily-target-note { color: var(--brand-gray); font-size: 10px; }
+.dashboard-daily-target-error { color: #a33a43 !important; }
+.dashboard-daily-target-actions { display: flex; justify-content: flex-end; }
+@media (max-width: 640px) {
+  .dashboard-daily-target { grid-template-columns: 38px minmax(0, 1fr); gap: 11px; padding: 14px; }
+  .dashboard-daily-target-icon { width: 36px; height: 36px; }
+  .dashboard-daily-target-copy h3 { font-size: 14px; }
+  .dashboard-daily-target-actions { grid-column: 2; justify-content: flex-start; }
+}
 @media (max-width: 700px) {
   .moola-movement-report > .surface-heading { align-items: flex-start; flex-direction: column; }
   .moola-movement-report .page-header-actions { width: 100%; align-items: stretch; }

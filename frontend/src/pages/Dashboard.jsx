@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight, ArrowUpRight, BadgeCheck, CalendarDays,
-  ClipboardCheck, Clock3, MapPin, Plus, RefreshCw, ShieldAlert, UsersRound
+  ClipboardCheck, Clock3, MapPin, Plus, RefreshCw, ShieldAlert, Target, UsersRound
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../AuthContext';
@@ -35,6 +35,10 @@ export default function Dashboard() {
   const [selectedStatus, setSelectedStatus] = useState('');
   const [iremboSummary, setIremboSummary] = useState(null);
   const [dashboard, setDashboard] = useState(null);
+  const [dailyWorkload, setDailyWorkload] = useState(null);
+  const [dailyWorkloadLoading, setDailyWorkloadLoading] = useState(false);
+  const [dailyWorkloadError, setDailyWorkloadError] = useState('');
+  const [dailyWorkloadRetryKey, setDailyWorkloadRetryKey] = useState(0);
   const [moolaSummary, setMoolaSummary] = useState(null);
   const [moolaLoading, setMoolaLoading] = useState(false);
   const [moolaError, setMoolaError] = useState('');
@@ -82,6 +86,24 @@ export default function Dashboard() {
   useEffect(() => {
     if (network === 'IREMBO') loadDashboard();
   }, [loadDashboard, network]);
+
+  useEffect(() => {
+    if (role !== 'TC') return undefined;
+    const controller = new AbortController();
+    setDailyWorkloadLoading(true);
+    setDailyWorkloadError('');
+    api.get('/api/v1/reports/field-progress/daily-workload', { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setDailyWorkload(data);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setDailyWorkloadError(err.response?.data?.error || 'Could not load your daily visit minimum.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDailyWorkloadLoading(false);
+      });
+    return () => controller.abort();
+  }, [role, dailyWorkloadRetryKey]);
 
   const loadMoolaSummary = useCallback(async (forceRefresh = false) => {
     setMoolaLoading(true);
@@ -134,6 +156,11 @@ export default function Dashboard() {
   const flagged = Number(stats.flaggedVisitsCount || 0);
   const verifiedRate = valueOrZero(stats.verifiedVisitRate);
   const greetingName = user?.firstName || user?.name || user?.username || 'there';
+  const dailyMinimum = dailyWorkload?.minimumAgentsPerFieldDay ?? dailyWorkload?.dailyTarget ?? 0;
+  const todayRequirement = Number(dailyWorkload?.requiredToday || 0);
+  const completedToday = Number(dailyWorkload?.completedToday || 0);
+  const dailyProgress = todayRequirement > 0 ? Math.min(100, Math.round((completedToday / todayRequirement) * 100)) : 0;
+  const hasAssignedRoster = Number(dailyWorkload?.rosterCount || 0) > 0;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const activityDescription = dashboard?.selectedRange
@@ -162,6 +189,25 @@ export default function Dashboard() {
         {network === MOOLA_PLUS_NETWORK && <button className="btn btn-secondary" onClick={() => loadMoolaSummary(true)} disabled={moolaLoading}><RefreshCw size={16} className={moolaLoading ? 'spin' : ''} />Refresh registry</button>}
       </div>
     </section>
+
+    {canStartVisit && <section className="dashboard-daily-target surface-card" aria-label="Daily minimum visit target">
+      <span className="dashboard-daily-target-icon"><Target size={21} aria-hidden="true" /></span>
+      <div className="dashboard-daily-target-copy">
+        <span className="section-kicker">YOUR DAILY VISIT MINIMUM</span>
+        {dailyWorkloadLoading && !dailyWorkload ? <h3>Calculating your target…</h3> : dailyWorkloadError && !dailyWorkload ? <h3>Daily target unavailable</h3> : dailyWorkload && !hasAssignedRoster ? <h3>No assigned agent roster yet</h3> : <h3>{dailyMinimum.toLocaleString()} unique agents per weekday</h3>}
+        {dailyWorkload && <p>{hasAssignedRoster ? `Based on your ${Number(dailyWorkload.rosterCount).toLocaleString()} assigned agents and the three-month coverage cycle.` : 'Ask an administrator to assign your districts so a daily minimum can be calculated.'}</p>}
+        {dailyWorkload?.isWorkday && hasAssignedRoster && <div className="dashboard-daily-target-progress">
+          <div><span>Today’s eligible visits</span><strong>{completedToday.toLocaleString()} / {todayRequirement.toLocaleString()}</strong></div>
+          <span className="dashboard-daily-target-track" role="progressbar" aria-label="Today's eligible visits toward the required total" aria-valuemin="0" aria-valuemax={todayRequirement} aria-valuenow={Math.min(completedToday, todayRequirement)}><span style={{ width: `${dailyProgress}%` }} /></span>
+          {Number(dailyWorkload.carryOver || 0) > 0 && <small>Includes {Number(dailyWorkload.carryOver).toLocaleString()} agents carried forward from earlier weekdays.</small>}
+        </div>}
+        {dailyWorkload && !dailyWorkload.isWorkday && hasAssignedRoster && <p className="dashboard-daily-target-note">The minimum applies on weekdays; no daily target is scheduled today.</p>}
+        {dailyWorkloadError && <p className="dashboard-daily-target-error" role="status">{dailyWorkloadError}</p>}
+      </div>
+      <div className="dashboard-daily-target-actions">
+        {dailyWorkloadError ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDailyWorkloadRetryKey((key) => key + 1)}>Try again</button> : dailyWorkload && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDailyWorkloadRetryKey((key) => key + 1)} disabled={dailyWorkloadLoading}><RefreshCw size={14} className={dailyWorkloadLoading ? 'spin' : ''} />Refresh</button>}
+      </div>
+    </section>}
 
     {network === MOOLA_PLUS_NETWORK ? <section className="moola-overview">
       {moolaError && <ErrorState message={moolaError} onRetry={loadMoolaSummary} />}
