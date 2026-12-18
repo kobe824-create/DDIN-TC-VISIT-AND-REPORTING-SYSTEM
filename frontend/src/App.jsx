@@ -30,7 +30,7 @@ import ProfilePage from './pages/ProfilePage';
 import TcNotifications from './pages/TcNotifications';
 import BulkImport from './pages/BulkImport';
 import SectorGroups from './pages/SectorGroups';
-import PhoneDistribution from './pages/PhoneDistribution';
+const PhoneDistribution = React.lazy(() => import('./pages/PhoneDistribution'));
 import NetworkNotice from './components/NetworkNotice';
 import { MOOLA_PLUS_NETWORK, useNetwork } from './NetworkContext';
 
@@ -68,7 +68,7 @@ const AppRoutes = () => {
 
       {/* Protected routes with Layout */}
       <Route element={<Layout />}>
-        <Route path="/phone-distribution" element={<ProtectedRoute allowedRoles={['ADMIN', 'TC', 'PHONE_CHAMPION']}><PhoneDistribution /></ProtectedRoute>} />
+        <Route path="/phone-distribution" element={<ProtectedRoute allowedRoles={['ADMIN', 'TC', 'PHONE_CHAMPION']}><React.Suspense fallback={<div role="status">Loading phone distribution…</div>}><PhoneDistribution /></React.Suspense></ProtectedRoute>} />
         <Route path="/dashboard" element={<ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'TC', 'CHAMPION']}><Dashboard /></ProtectedRoute>} />
 
         {/* Visits */}
