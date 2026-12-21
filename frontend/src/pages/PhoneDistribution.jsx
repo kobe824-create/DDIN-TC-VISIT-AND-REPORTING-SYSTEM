@@ -29,6 +29,20 @@ function saveCsv(filename, rows) {
   URL.revokeObjectURL(link.href);
 }
 
+function isValidImei(value) {
+  if (!/^\d{15}$/.test(value)) return false;
+  let sum = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    let digit = Number(value[index]);
+    if (index % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0;
+}
+
 function StatusPill({ children, state = '' }) {
   return <span className={`phone-state phone-state-${String(state).toLowerCase()}`}>{String(children || '').replaceAll('_', ' ')}</span>;
 }
@@ -39,7 +53,7 @@ function ScanCamera({ onDetected, onClose, targetField }) {
   const onCloseRef = useRef(onClose);
   onDetectedRef.current = onDetected;
   onCloseRef.current = onClose;
-  const [message, setMessage] = useState('Allow camera access. Scanning starts automatically when a barcode is in view.');
+  const [message, setMessage] = useState('Allow camera access, then move one barcode into the lower scan box.');
   useEffect(() => {
     let active = true;
     let detected = false;
@@ -80,8 +94,18 @@ function ScanCamera({ onDetected, onClose, targetField }) {
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw new Error('Canvas barcode scanning is unavailable.');
+        const detailCanvas = document.createElement('canvas');
+        const detailContext = detailCanvas.getContext('2d', { willReadFrequently: true });
+        if (!detailContext) throw new Error('Canvas barcode scanning is unavailable.');
         let scanningFrame = false;
         let attempts = 0;
+        let pendingCandidate = '';
+        let matchingFrames = 0;
+        const isImeiField = targetField === 'imei' || targetField === 'imei2';
+        const chooseCandidate = (symbols) => symbols
+          .map((symbol) => ({ value: symbol.decode('utf-8').trim(), quality: symbol.quality || 0 }))
+          .filter((symbol) => symbol.value && (!isImeiField || isValidImei(symbol.value)))
+          .sort((first, second) => second.quality - first.quality)[0]?.value || '';
         const scanFrame = async () => {
           if (!active || detected) return;
           if (scanningFrame || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
@@ -93,15 +117,26 @@ function ScanCamera({ onDetected, onClose, targetField }) {
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
             context.drawImage(video, 0, 0, canvas.width, canvas.height);
-            const image = context.getImageData(0, 0, canvas.width, canvas.height);
-            const symbols = await scanImageData(image, scanner);
-            const values = symbols
-              .map((symbol) => symbol.decode('utf-8').trim())
-              .filter(Boolean);
-            const isImeiField = targetField === 'imei' || targetField === 'imei2';
-            const value = isImeiField
-              ? values.find((candidate) => /^\d{15}$/.test(candidate)) || values[0]
-              : values[0];
+            let candidate = chooseCandidate(await scanImageData(context.getImageData(0, 0, canvas.width, canvas.height), scanner));
+            if (!candidate) {
+              const sourceX = Math.round(canvas.width * 0.04);
+              const sourceY = Math.round(canvas.height * 0.32);
+              const sourceWidth = Math.round(canvas.width * 0.92);
+              const sourceHeight = Math.round(canvas.height * 0.64);
+              const scale = Math.min(2, 2048 / sourceWidth);
+              detailCanvas.width = Math.round(sourceWidth * scale);
+              detailCanvas.height = Math.round(sourceHeight * scale);
+              detailContext.imageSmoothingEnabled = true;
+              detailContext.imageSmoothingQuality = 'high';
+              detailContext.drawImage(video, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, detailCanvas.width, detailCanvas.height);
+              candidate = chooseCandidate(await scanImageData(detailContext.getImageData(0, 0, detailCanvas.width, detailCanvas.height), scanner));
+            }
+            if (candidate && candidate === pendingCandidate) matchingFrames += 1;
+            else {
+              pendingCandidate = candidate;
+              matchingFrames = candidate ? 1 : 0;
+            }
+            const value = matchingFrames >= 2 ? candidate : '';
             if (value) {
               detected = true;
               stream?.getTracks().forEach((track) => track.stop());
@@ -110,8 +145,13 @@ function ScanCamera({ onDetected, onClose, targetField }) {
               return;
             }
             attempts += 1;
-            if (attempts === 30 && active) {
-              setMessage('Still scanning. Bring one barcode closer, keep it inside the frame, and hold the phone steady while it focuses.');
+            if (attempts === 18 && active) {
+              setMessage(isImeiField
+                ? 'Still scanning. Center one 15-digit IMEI barcode in the lower box and hold it steady. Only valid IMEI numbers will be entered here.'
+                : 'Still scanning. Center one barcode in the lower box and hold the phone steady so it can focus.');
+            }
+            if (attempts === 45 && active) {
+              setMessage('No barcode read yet. Move closer, reduce glare, and keep the full barcode inside the lower box.');
             }
           } catch {
             if (active) setMessage('Scanning is still starting. Keep the barcode in view and hold steady.');
@@ -120,7 +160,9 @@ function ScanCamera({ onDetected, onClose, targetField }) {
             if (active && !detected) scanTimer = window.setTimeout(scanFrame, 160);
           }
         };
-        setMessage('Scanning automatically. Keep one barcode inside the frame and hold it steady.');
+        setMessage(isImeiField
+          ? 'Scanning automatically. Center one 15-digit IMEI barcode in the lower box and hold it steady.'
+          : 'Scanning automatically. Center one barcode in the lower box and hold it steady.');
         scanTimer = window.setTimeout(scanFrame, 220);
       } catch (error) {
         if (!active) return;

@@ -125,7 +125,7 @@
 .phone-scan-modal { width: min(530px, 100%); }
 .phone-camera-preview { position: relative; overflow: hidden; margin: 15px 0 8px; border-radius: 9px; background: #181b23; }
 .phone-scan-modal .phone-camera-preview video { display: block; width: 100%; max-height: 52vh; margin: 0; object-fit: cover; }
-.phone-scan-target { position: absolute; inset: 34% 8%; border: 2px solid rgba(255, 255, 255, .92); border-radius: 8px; box-shadow: 0 0 0 999px rgba(12, 16, 25, .2); pointer-events: none; }
+.phone-scan-target { position: absolute; inset: 43% 5% 8%; border: 2px solid rgba(255, 255, 255, .92); border-radius: 8px; box-shadow: 0 0 0 999px rgba(12, 16, 25, .2); pointer-events: none; }
 @media (max-width: 1100px) {
   .phone-stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .phone-stat:nth-child(5n) { border-right: 1px solid #edf0f5; }
