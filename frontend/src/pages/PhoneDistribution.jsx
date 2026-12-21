@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BrowserMultiFormatReader } from '@zxing/browser';
 import { ArrowLeftRight, Camera, Check, Clock3, Download, History, Package, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Upload, X } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
@@ -38,41 +39,66 @@ function ScanCamera({ onDetected, onClose }) {
   const onCloseRef = useRef(onClose);
   onDetectedRef.current = onDetected;
   onCloseRef.current = onClose;
-  const [message, setMessage] = useState('Opening camera…');
+  const [message, setMessage] = useState('Allow camera access, then point the camera at a phone barcode.');
   useEffect(() => {
     let active = true;
-    let stream;
-    let frame;
-    let detector;
+    let detected = false;
+    let controls;
     const start = async () => {
-      if (!('BarcodeDetector' in window)) {
-        setMessage('Camera barcode scanning is not supported in this browser. A USB/Bluetooth scanner can type into the serial or IMEI field.');
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setMessage(window.isSecureContext === false
+          ? 'Camera access requires the secure HTTPS site. Open the platform using its HTTPS address.'
+          : 'This browser cannot access a camera. Open the platform in a current mobile browser and allow camera access.');
         return;
       }
       try {
-        detector = new window.BarcodeDetector({ formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'qr_code', 'itf', 'upc_a', 'upc_e'] });
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-        if (!active) { stream.getTracks().forEach((track) => track.stop()); return; }
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        setMessage('Point the camera at the phone barcode.');
-        const scan = async () => {
-          if (!active || !videoRef.current) return;
-          try {
-            const found = await detector.detect(videoRef.current);
-            if (found?.[0]?.rawValue) { onDetectedRef.current(found[0].rawValue); onCloseRef.current(); return; }
-          } catch { /* A frame can be unreadable while the camera is moving. */ }
-          frame = requestAnimationFrame(scan);
-        };
-        frame = requestAnimationFrame(scan);
+        const reader = new BrowserMultiFormatReader();
+        controls = await reader.decodeFromConstraints(
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+          },
+          videoRef.current,
+          (result, _error, callbackControls) => {
+            if (!active || detected || !result) return;
+            detected = true;
+            callbackControls?.stop();
+            controls?.stop();
+            const value = result.getText();
+            if (value) {
+              onDetectedRef.current(value);
+              onCloseRef.current();
+            }
+          },
+        );
+        if (!active) controls.stop();
+        else setMessage('Point the rear camera at the phone barcode.');
       } catch (error) {
-        setMessage(error.name === 'NotAllowedError' ? 'Allow camera access to scan a barcode.' : 'The camera could not be opened. Try a barcode scanner or enter the identifier manually.');
+        if (!active) return;
+        if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+          setMessage('Camera access was blocked. Allow camera permission in your browser settings and open the secure HTTPS site.');
+        } else if (error.name === 'NotFoundError') {
+          setMessage('No camera was found on this device. Enter the serial number or IMEI manually.');
+        } else if (error.name === 'NotReadableError') {
+          setMessage('The camera is busy in another app. Close that app and try again.');
+        } else {
+          setMessage('The camera could not be started. Check camera permission and HTTPS, then try again or enter the identifier manually.');
+        }
       }
     };
     start();
-    return () => { active = false; if (frame) cancelAnimationFrame(frame); stream?.getTracks().forEach((track) => track.stop()); };
+    return () => {
+      active = false;
+      controls?.stop();
+      videoRef.current?.pause();
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
   }, []);
-  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><video ref={videoRef} playsInline muted aria-label="Barcode camera view" /><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
+  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><video ref={videoRef} autoPlay playsInline muted aria-label="Barcode camera view" /><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
 }
 
 export default function PhoneDistribution() {
@@ -360,7 +386,7 @@ export default function PhoneDistribution() {
 
       {tab === 'receive' && isAdmin && <form className="surface-card phone-form-panel" onSubmit={submitReceipt}><div className="phone-panel-heading"><div><span className="section-kicker">STOCK INTAKE</span><h2>Record phones received</h2><p>Register each device by serial number or IMEI. Duplicate identifiers are rejected.</p></div><span className="phone-count-chip">{receiptForm.phones.length} device{receiptForm.phones.length === 1 ? '' : 's'}</span></div><div className="phone-form-grid"><label>Supplying company<input className="input" value={receiptForm.supplier} onChange={(event) => setReceiptForm({ ...receiptForm, supplier: event.target.value })} required maxLength={180} /></label><label>Date received<input className="input" type="date" value={receiptForm.receivedAt} onChange={(event) => setReceiptForm({ ...receiptForm, receivedAt: event.target.value })} required /></label><label>Receipt / delivery reference<input className="input" value={receiptForm.reference} onChange={(event) => setReceiptForm({ ...receiptForm, reference: event.target.value })} maxLength={180} /></label><label>Notes<input className="input" value={receiptForm.notes} onChange={(event) => setReceiptForm({ ...receiptForm, notes: event.target.value })} maxLength={2000} /></label></div>
         <div className="phone-intake-list">{receiptForm.phones.map((phone, index) => <div className="phone-intake-row" key={phone.key}><b>{index + 1}</b><label>Model<select className="input" value={phone.modelId} onChange={(event) => setPhoneRow(phone.key, 'modelId', event.target.value)} required><option value="">Choose model</option>{models.filter((model) => model.isActive).map((model) => <option value={model.id} key={model.id}>{modelName(model)}</option>)}</select></label>{['serialNumber', 'imei', 'imei2'].map((field) => <label key={field}>{field === 'serialNumber' ? 'Serial number' : field.toUpperCase()}<span className="phone-scan-input"><input className="input" value={phone[field]} onChange={(event) => setPhoneRow(phone.key, field, event.target.value)} placeholder={field === 'serialNumber' ? 'Enter or scan' : 'Optional'} /><button type="button" title="Scan barcode" onClick={() => setScanTarget({ rowKey: phone.key, field })}><Camera size={16} /></button></span></label>)}<button type="button" className="btn btn-ghost btn-sm" disabled={receiptForm.phones.length === 1} onClick={() => setReceiptForm((current) => ({ ...current, phones: current.phones.filter((item) => item.key !== phone.key) }))}>Remove</button></div>)}</div>
-        <div className="phone-form-actions"><button type="button" className="btn btn-secondary" onClick={() => setReceiptForm((current) => ({ ...current, phones: [...current.phones, newPhoneRow()] }))}><Plus size={15} />Add phone</button><span>Barcode scanners can type into these fields; camera scanning is available where supported.</span><button className="btn btn-primary" disabled={working || !models.length}><Package size={16} />{working ? 'Saving receipt…' : 'Record stock receipt'}</button></div>
+        <div className="phone-form-actions"><button type="button" className="btn btn-secondary" onClick={() => setReceiptForm((current) => ({ ...current, phones: [...current.phones, newPhoneRow()] }))}><Plus size={15} />Add phone</button><span>Use your phone camera to scan a barcode, or enter the serial number or IMEI manually.</span><button className="btn btn-primary" disabled={working || !models.length}><Package size={16} />{working ? 'Saving receipt…' : 'Record stock receipt'}</button></div>
       </form>}
 
       {tab === 'models' && isAdmin && <section className="phone-model-layout"><form className="surface-card phone-form-panel" onSubmit={submitModel}><span className="section-kicker">MODEL CATALOGUE</span><h2>{modelForm.id ? 'Edit phone model' : 'Register a phone model'}</h2><div className="phone-form-grid"><label>Brand<input className="input" value={modelForm.brand} onChange={(event) => setModelForm({ ...modelForm, brand: event.target.value })} required maxLength={100} /></label><label>Model name<input className="input" value={modelForm.name} onChange={(event) => setModelForm({ ...modelForm, name: event.target.value })} required maxLength={160} /></label><label className="phone-form-wide">Description<textarea className="input" value={modelForm.description} onChange={(event) => setModelForm({ ...modelForm, description: event.target.value })} rows="3" maxLength={1000} /></label><label className="phone-form-wide">Image URL (optional)<input className="input" type="url" placeholder="https://…" value={modelForm.imageUrl} onChange={(event) => setModelForm({ ...modelForm, imageUrl: event.target.value })} /></label></div><div className="phone-form-actions"><button className="btn btn-primary" disabled={working}>{modelForm.id ? 'Save model' : 'Create model'}</button>{modelForm.id && <button type="button" className="btn btn-secondary" onClick={() => setModelForm({ id: '', brand: '', name: '', description: '', imageUrl: '' })}>Cancel edit</button>}</div></form>
