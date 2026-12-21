@@ -13,7 +13,7 @@ New Phone Champion accounts receive a random temporary password once, must chang
 
 ## Stock and transfer rules
 
-Every phone is a separate row with a model, receipt, serial number and/or IMEI, status, current holder and movement history. PostgreSQL constraints and a transaction-scoped advisory lock prevent duplicate identifiers, including a serial number matching another phone’s IMEI. A phone cannot be held by both a user and an Agent. The phone record and its audit/movement rows are written in the same database transaction for receipts, transfers, status changes and confirmed sales.
+Every phone is a separate row with a model, receipt, IMEI 1, IMEI 2, status, current holder and movement history. New receipts require both valid 15-digit IMEIs; the serial-number column remains available for existing records and integrations. PostgreSQL constraints and a transaction-scoped advisory lock prevent duplicate identifiers. A phone cannot be held by both a user and an Agent. The phone record and its audit/movement rows are written in the same database transaction for receipts, transfers, status changes and confirmed sales.
 
 Organization stock is `AVAILABLE`. A transfer to a TC or Phone Champion is `PENDING`: it reserves the selected phones, and only the recipient can accept or reject it. The sender can cancel it. Completion or rejection releases the reservation atomically, and an in-process Server-Sent Events channel prompts both users’ browsers to refresh. Agents do not sign in to this portal, so a TC/Champion’s submission to an Agent records a distributor-confirmed physical handoff immediately. The UI labels that action accordingly.
 
@@ -33,7 +33,7 @@ The API Gateway exposes the service under `/api/v1/phone-distribution`; browser 
 | `GET /models` | Phone models | Admin, TC, Phone Champion |
 | `POST /models`, `PATCH /models/:id` | Create/edit/deactivate a model | Admin |
 | `POST /models/:id/image` | Upload an optional JPG, PNG or WebP image (5 MB maximum) | Admin |
-| `POST /receipts` | Register a supplier receipt and 1–500 individually identified phones | Admin |
+| `POST /receipts` | Register a supplier receipt and 1–500 phones with both valid 15-digit IMEIs | Admin |
 | `GET /transfers` | Transfer history and requests in the caller’s scope; optional `status` filter | Admin, TC, Phone Champion |
 | `POST /transfers` | Request a user-to-user transfer or record an Agent handoff | Admin (central stock to user), TC, Phone Champion |
 | `POST /transfers/:id/accept`, `/reject`, `/cancel` | Review a pending transfer | Recipient accepts/rejects; sender or Admin cancels |
@@ -51,8 +51,8 @@ Stock receipt example:
   "reference": "DELIVERY-0042",
   "notes": "Optional notes",
   "phones": [
-    { "modelId": "<phone-model-uuid>", "serialNumber": "SERIAL-0042", "imei": "123456789012345" },
-    { "modelId": "<another-model-uuid>", "imei": "123456789012346", "imei2": "123456789012353" }
+    { "modelId": "<phone-model-uuid>", "imei": "<valid-15-digit-imei-1>", "imei2": "<valid-15-digit-imei-2>" },
+    { "modelId": "<another-model-uuid>", "imei": "<valid-15-digit-imei-1>", "imei2": "<valid-15-digit-imei-2>" }
   ]
 }
 ```

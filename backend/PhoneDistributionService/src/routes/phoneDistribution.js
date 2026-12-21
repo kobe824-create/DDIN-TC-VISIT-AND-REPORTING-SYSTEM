@@ -42,6 +42,20 @@ function normalizeIdentifier(value) {
   return cleanText(value, 120).replace(/\s+/g, '').toUpperCase();
 }
 
+function isValidImei(value) {
+  if (!/^\d{15}$/.test(value)) return false;
+  let sum = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    let digit = Number(value[index]);
+    if (index % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0;
+}
+
 function parseDate(value, fallback = null) {
   if (!value) return fallback;
   const parsed = new Date(value);
@@ -274,21 +288,20 @@ router.post('/receipts', requireRole('ADMIN'), wrap(async (req, res) => {
   }));
   const identifierSet = new Set();
   for (const item of phones) {
-    if (!item.modelId || (!item.serialNumber && !item.imei && !item.imei2)) throw httpError(400, `Phone ${item.index} needs a model and at least one serial number or IMEI.`);
-    for (const identifier of [item.serialNumber, item.imei, item.imei2].filter(Boolean)) {
+    if (!item.modelId || !item.imei || !item.imei2) throw httpError(400, `Phone ${item.index} needs a model, IMEI 1, and IMEI 2.`);
+    for (const identifier of [item.imei, item.imei2]) {
       if (identifierSet.has(identifier)) throw httpError(409, `Identifier ${identifier} appears more than once in this receipt.`);
       identifierSet.add(identifier);
     }
-    for (const imei of [item.imei, item.imei2].filter(Boolean)) if (!/^\d{14,16}$/.test(imei)) throw httpError(400, `Phone ${item.index} has an invalid IMEI.`);
+    for (const imei of [item.imei, item.imei2]) if (!isValidImei(imei)) throw httpError(400, `Phone ${item.index} must have two valid 15-digit IMEI numbers.`);
   }
   const modelIds = [...new Set(phones.map((item) => item.modelId))];
   const models = await prisma.phoneModel.findMany({ where: { id: { in: modelIds }, isActive: true }, select: { id: true } });
   if (models.length !== modelIds.length) throw httpError(400, 'One or more selected phone models are missing or inactive.');
 
   const receipt = await prisma.$transaction(async (tx) => {
-    // Serialize identifier claims across all three identifier columns, so a serial cannot
-    // accidentally duplicate an IMEI (including when two receipts arrive concurrently).
-    const identifiers = [...new Set(phones.flatMap((item) => [item.serialNumber, item.imei, item.imei2].filter(Boolean)))].sort();
+    // Serialize each IMEI claim and compare it against all existing identifier columns.
+    const identifiers = [...new Set(phones.flatMap((item) => [item.imei, item.imei2]))].sort();
     for (const identifier of identifiers) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${identifier}, 0))`;
     }

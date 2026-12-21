@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getDefaultScanner, scanImageData } from '@undecaf/zbar-wasm';
+import { createWorker } from 'tesseract.js';
 import { ArrowLeftRight, Camera, Check, Clock3, Download, History, Package, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Upload, X } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
@@ -17,7 +17,7 @@ const fmtDate = (value) => value ? new Intl.DateTimeFormat('en-GB', { dateStyle:
 const fmtDateTime = (value) => value ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
 const modelName = (model) => model ? `${model.brand} ${model.name}` : 'Unknown model';
 const holderName = (phone) => phone?.holderAgent?.name || (phone?.holderUser ? personName(phone.holderUser) : phone?.status === 'SOLD' ? 'No current holder' : phone?.status === 'RETURNED' ? 'Returned to organization' : 'Organization stock');
-const newPhoneRow = () => ({ key: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, modelId: '', serialNumber: '', imei: '', imei2: '' });
+const newPhoneRow = () => ({ key: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, modelId: '', imei: '', imei2: '' });
 
 function saveCsv(filename, rows) {
   const csvCell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
@@ -47,18 +47,44 @@ function StatusPill({ children, state = '' }) {
   return <span className={`phone-state phone-state-${String(state).toLowerCase()}`}>{String(children || '').replaceAll('_', ' ')}</span>;
 }
 
+function readImeiFromOcr(text, targetField) {
+  const normalized = text.toUpperCase().replace(/[‐‑‒–—]/g, '-');
+  const requestedLabel = targetField === 'imei' ? '1' : '2';
+  const validCandidatesIn = (section) => section.split(/\r?\n/)
+    .flatMap((line) => (line.match(/\d[\d\s-]{13,40}\d/g) || []).map((value) => value.replace(/\D/g, '')))
+    .filter((value) => value.length === 15 && isValidImei(value));
+  const labelPattern = /IMEI\s*([12])\s*[:\-]?/g;
+  const labels = [...normalized.matchAll(labelPattern)];
+  const labeledCandidates = [];
+  labels.forEach((label, index) => {
+    if (label[1] !== requestedLabel) return;
+    const start = label.index + label[0].length;
+    const end = labels[index + 1]?.index ?? normalized.length;
+    labeledCandidates.push(...validCandidatesIn(normalized.slice(start, end)));
+  });
+  const validLabeled = [...new Set(labeledCandidates)];
+  if (validLabeled.length === 1) return validLabeled[0];
+  if (labels.length) return '';
+
+  // If the label is outside the camera crop, accept only a single valid IMEI.
+  // Never guess between the two numbers printed on a dual-SIM package.
+  const unlabelledCandidates = [...new Set(validCandidatesIn(normalized))];
+  return unlabelledCandidates.length === 1 ? unlabelledCandidates[0] : '';
+}
+
 function ScanCamera({ onDetected, onClose, targetField }) {
   const videoRef = useRef(null);
   const onDetectedRef = useRef(onDetected);
   const onCloseRef = useRef(onClose);
   onDetectedRef.current = onDetected;
   onCloseRef.current = onClose;
-  const [message, setMessage] = useState('Allow camera access, then move one barcode into the lower scan box.');
+  const [message, setMessage] = useState('Allow camera access, then center the printed IMEI number under its barcode.');
   useEffect(() => {
     let active = true;
     let detected = false;
     let stream;
     let scanTimer;
+    let worker;
     const start = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         setMessage(window.isSecureContext === false
@@ -90,22 +116,37 @@ function ScanCamera({ onDetected, onClose, targetField }) {
           }
         } catch { /* Continuous focus is optional and not exposed by every mobile browser. */ }
 
-        const scanner = await getDefaultScanner();
+        setMessage('Loading the on-device number reader…');
+        const base = import.meta.env.BASE_URL;
+        worker = await createWorker('eng', 1, {
+          workerPath: `${base}tesseract/worker.min.js`,
+          corePath: `${base}tesseract/tesseract-core-lstm.wasm.js`,
+          langPath: `${base}tessdata`,
+          workerBlobURL: false,
+          gzip: true,
+          cacheMethod: 'write',
+          logger: (progress) => {
+            if (!active || progress.status !== 'loading language traineddata') return;
+            setMessage(`Preparing number reader… ${Math.round((progress.progress || 0) * 100)}%`);
+          },
+        });
+        if (!active) {
+          await worker.terminate();
+          return;
+        }
+        await worker.setParameters({
+          tessedit_char_whitelist: '0123456789IMEI:',
+          tessedit_pageseg_mode: '6',
+          preserve_interword_spaces: '1',
+          user_defined_dpi: '300',
+        });
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d', { willReadFrequently: true });
-        if (!context) throw new Error('Canvas barcode scanning is unavailable.');
-        const detailCanvas = document.createElement('canvas');
-        const detailContext = detailCanvas.getContext('2d', { willReadFrequently: true });
-        if (!detailContext) throw new Error('Canvas barcode scanning is unavailable.');
+        if (!context) throw new Error('Camera text reading is unavailable.');
         let scanningFrame = false;
         let attempts = 0;
         let pendingCandidate = '';
         let matchingFrames = 0;
-        const isImeiField = targetField === 'imei' || targetField === 'imei2';
-        const chooseCandidate = (symbols) => symbols
-          .map((symbol) => ({ value: symbol.decode('utf-8').trim(), quality: symbol.quality || 0 }))
-          .filter((symbol) => symbol.value && (!isImeiField || isValidImei(symbol.value)))
-          .sort((first, second) => second.quality - first.quality)[0]?.value || '';
         const scanFrame = async () => {
           if (!active || detected) return;
           if (scanningFrame || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
@@ -114,23 +155,18 @@ function ScanCamera({ onDetected, onClose, targetField }) {
           }
           scanningFrame = true;
           try {
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            context.drawImage(video, 0, 0, canvas.width, canvas.height);
-            let candidate = chooseCandidate(await scanImageData(context.getImageData(0, 0, canvas.width, canvas.height), scanner));
-            if (!candidate) {
-              const sourceX = Math.round(canvas.width * 0.04);
-              const sourceY = Math.round(canvas.height * 0.32);
-              const sourceWidth = Math.round(canvas.width * 0.92);
-              const sourceHeight = Math.round(canvas.height * 0.64);
-              const scale = Math.min(2, 2048 / sourceWidth);
-              detailCanvas.width = Math.round(sourceWidth * scale);
-              detailCanvas.height = Math.round(sourceHeight * scale);
-              detailContext.imageSmoothingEnabled = true;
-              detailContext.imageSmoothingQuality = 'high';
-              detailContext.drawImage(video, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, detailCanvas.width, detailCanvas.height);
-              candidate = chooseCandidate(await scanImageData(detailContext.getImageData(0, 0, detailCanvas.width, detailCanvas.height), scanner));
-            }
+            const sourceX = Math.round(video.videoWidth * 0.03);
+            const sourceY = Math.round(video.videoHeight * 0.35);
+            const sourceWidth = Math.round(video.videoWidth * 0.94);
+            const sourceHeight = Math.round(video.videoHeight * 0.6);
+            const scale = Math.min(2.5, 2200 / sourceWidth);
+            canvas.width = Math.round(sourceWidth * scale);
+            canvas.height = Math.round(sourceHeight * scale);
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(video, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+            const { data: { text } } = await worker.recognize(canvas);
+            const candidate = readImeiFromOcr(text, targetField);
             if (candidate && candidate === pendingCandidate) matchingFrames += 1;
             else {
               pendingCandidate = candidate;
@@ -140,40 +176,41 @@ function ScanCamera({ onDetected, onClose, targetField }) {
             if (value) {
               detected = true;
               stream?.getTracks().forEach((track) => track.stop());
+              await worker.terminate();
+              worker = null;
               onDetectedRef.current(value);
               onCloseRef.current();
               return;
             }
             attempts += 1;
-            if (attempts === 18 && active) {
-              setMessage(isImeiField
-                ? 'Still scanning. Center one 15-digit IMEI barcode in the lower box and hold it steady. Only valid IMEI numbers will be entered here.'
-                : 'Still scanning. Center one barcode in the lower box and hold the phone steady so it can focus.');
+            if (attempts === 5 && active) {
+              setMessage(`Reading IMEI ${targetField === 'imei' ? '1' : '2'}… center only that printed 15-digit number in the frame and hold steady.`);
             }
-            if (attempts === 45 && active) {
-              setMessage('No barcode read yet. Move closer, reduce glare, and keep the full barcode inside the lower box.');
+            if (attempts === 14 && active) {
+              setMessage('No clear number yet. Move closer, tap the number area to focus, reduce glare, and keep that IMEI inside the frame.');
             }
           } catch {
-            if (active) setMessage('Scanning is still starting. Keep the barcode in view and hold steady.');
+            if (active) setMessage('Reading the printed number… keep the IMEI digits in the frame and hold steady.');
           } finally {
             scanningFrame = false;
-            if (active && !detected) scanTimer = window.setTimeout(scanFrame, 160);
+            if (active && !detected) scanTimer = window.setTimeout(scanFrame, 500);
           }
         };
-        setMessage(isImeiField
-          ? 'Scanning automatically. Center one 15-digit IMEI barcode in the lower box and hold it steady.'
-          : 'Scanning automatically. Center one barcode in the lower box and hold it steady.');
-        scanTimer = window.setTimeout(scanFrame, 220);
+        setMessage(`Reading IMEI ${targetField === 'imei' ? '1' : '2'} automatically. Center its printed 15 digits under the barcode in the frame.`);
+        scanTimer = window.setTimeout(scanFrame, 300);
       } catch (error) {
         if (!active) return;
+        stream?.getTracks().forEach((track) => track.stop());
+        worker?.terminate();
+        worker = null;
         if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
           setMessage('Camera access was blocked. Allow camera permission in your browser settings and open the secure HTTPS site.');
         } else if (error.name === 'NotFoundError') {
-          setMessage('No camera was found on this device. Enter the serial number or IMEI manually.');
+          setMessage('No camera was found on this device. Enter the 15-digit IMEI manually.');
         } else if (error.name === 'NotReadableError') {
           setMessage('The camera is busy in another app. Close that app and try again.');
         } else {
-          setMessage('The camera could not be started. Check camera permission and HTTPS, then try again or enter the identifier manually.');
+          setMessage('The camera or number reader could not start. Check camera permission and HTTPS, then enter the 15-digit IMEI manually.');
         }
       }
     };
@@ -182,11 +219,12 @@ function ScanCamera({ onDetected, onClose, targetField }) {
       active = false;
       window.clearTimeout(scanTimer);
       stream?.getTracks().forEach((track) => track.stop());
+      worker?.terminate();
       videoRef.current?.pause();
       if (videoRef.current) videoRef.current.srcObject = null;
     };
   }, [targetField]);
-  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><div className="phone-camera-preview"><video ref={videoRef} autoPlay playsInline muted aria-label="Barcode camera view" /><span className="phone-scan-target" aria-hidden="true" /></div><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
+  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Read the printed IMEI</h2><p>Point the camera at the 15 digits printed below the barcode.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close camera reader"><X size={18} /></button></header><div className="phone-camera-preview"><video ref={videoRef} autoPlay playsInline muted aria-label="Camera view for reading printed IMEI numbers" /><span className="phone-scan-target" aria-hidden="true" /></div><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close camera</button></section></div>;
 }
 
 export default function PhoneDistribution() {
@@ -320,7 +358,15 @@ export default function PhoneDistribution() {
   const canSelectPhone = (phone) => !phone.pendingTransferId && ['AVAILABLE', 'ASSIGNED'].includes(phone.status) && (isAdmin ? !phone.holderUserId && !phone.holderAgentId && phone.status === 'AVAILABLE' : phone.holderUserId === user?.id && !phone.holderAgentId);
 
   const submitReceipt = async (event) => {
-    event.preventDefault(); setWorking(true);
+    event.preventDefault();
+    const invalidPhone = receiptForm.phones.find((phone) => !isValidImei(phone.imei) || !isValidImei(phone.imei2));
+    if (invalidPhone) {
+      const row = receiptForm.phones.indexOf(invalidPhone) + 1;
+      const field = !isValidImei(invalidPhone.imei) ? 'IMEI 1' : 'IMEI 2';
+      addToast(`Phone ${row}: enter or scan a valid 15-digit ${field}.`, 'error');
+      return;
+    }
+    setWorking(true);
     try {
       const { data } = await api.post(`${ROOT}/receipts`, receiptForm);
       addToast(`Receipt recorded: ${data.receipt.quantity} phone${data.receipt.quantity === 1 ? '' : 's'}.`);
@@ -472,9 +518,9 @@ export default function PhoneDistribution() {
         {!transfers.length && <EmptyState title="No transfers found" message="New transfers will appear here, with real-time updates when available." />}
       </div></section>}
 
-      {tab === 'receive' && isAdmin && <form className="surface-card phone-form-panel" onSubmit={submitReceipt}><div className="phone-panel-heading"><div><span className="section-kicker">STOCK INTAKE</span><h2>Record phones received</h2><p>Register each device by serial number or IMEI. Duplicate identifiers are rejected.</p></div><span className="phone-count-chip">{receiptForm.phones.length} device{receiptForm.phones.length === 1 ? '' : 's'}</span></div><div className="phone-form-grid"><label>Supplying company<input className="input" value={receiptForm.supplier} onChange={(event) => setReceiptForm({ ...receiptForm, supplier: event.target.value })} required maxLength={180} /></label><label>Date received<input className="input" type="date" value={receiptForm.receivedAt} onChange={(event) => setReceiptForm({ ...receiptForm, receivedAt: event.target.value })} required /></label><label>Receipt / delivery reference<input className="input" value={receiptForm.reference} onChange={(event) => setReceiptForm({ ...receiptForm, reference: event.target.value })} maxLength={180} /></label><label>Notes<input className="input" value={receiptForm.notes} onChange={(event) => setReceiptForm({ ...receiptForm, notes: event.target.value })} maxLength={2000} /></label></div>
-        <div className="phone-intake-list">{receiptForm.phones.map((phone, index) => <div className="phone-intake-row" key={phone.key}><b>{index + 1}</b><label>Model<select className="input" value={phone.modelId} onChange={(event) => setPhoneRow(phone.key, 'modelId', event.target.value)} required><option value="">Choose model</option>{models.filter((model) => model.isActive).map((model) => <option value={model.id} key={model.id}>{modelName(model)}</option>)}</select></label>{['serialNumber', 'imei', 'imei2'].map((field) => <label key={field}>{field === 'serialNumber' ? 'Serial number' : field.toUpperCase()}<span className="phone-scan-input"><input className="input" value={phone[field]} onChange={(event) => setPhoneRow(phone.key, field, event.target.value)} placeholder={field === 'serialNumber' ? 'Enter or scan' : 'Optional'} /><button type="button" title="Scan barcode" onClick={() => setScanTarget({ rowKey: phone.key, field })}><Camera size={16} /></button></span></label>)}<button type="button" className="btn btn-ghost btn-sm" disabled={receiptForm.phones.length === 1} onClick={() => setReceiptForm((current) => ({ ...current, phones: current.phones.filter((item) => item.key !== phone.key) }))}>Remove</button></div>)}</div>
-        <div className="phone-form-actions"><button type="button" className="btn btn-secondary" onClick={() => setReceiptForm((current) => ({ ...current, phones: [...current.phones, newPhoneRow()] }))}><Plus size={15} />Add phone</button><span>Use your phone camera to scan a barcode, or enter the serial number or IMEI manually.</span><button className="btn btn-primary" disabled={working || !models.length}><Package size={16} />{working ? 'Saving receipt…' : 'Record stock receipt'}</button></div>
+      {tab === 'receive' && isAdmin && <form className="surface-card phone-form-panel" onSubmit={submitReceipt}><div className="phone-panel-heading"><div><span className="section-kicker">STOCK INTAKE</span><h2>Record phones received</h2><p>Register both 15-digit IMEI numbers for every device. The camera reads the printed digits below each barcode; duplicate identifiers are rejected.</p></div><span className="phone-count-chip">{receiptForm.phones.length} device{receiptForm.phones.length === 1 ? '' : 's'}</span></div><div className="phone-form-grid"><label>Supplying company<input className="input" value={receiptForm.supplier} onChange={(event) => setReceiptForm({ ...receiptForm, supplier: event.target.value })} required maxLength={180} /></label><label>Date received<input className="input" type="date" value={receiptForm.receivedAt} onChange={(event) => setReceiptForm({ ...receiptForm, receivedAt: event.target.value })} required /></label><label>Receipt / delivery reference<input className="input" value={receiptForm.reference} onChange={(event) => setReceiptForm({ ...receiptForm, reference: event.target.value })} maxLength={180} /></label><label>Notes<input className="input" value={receiptForm.notes} onChange={(event) => setReceiptForm({ ...receiptForm, notes: event.target.value })} maxLength={2000} /></label></div>
+        <div className="phone-intake-list">{receiptForm.phones.map((phone, index) => <div className="phone-intake-row" key={phone.key}><b>{index + 1}</b><label>Model<select className="input" value={phone.modelId} onChange={(event) => setPhoneRow(phone.key, 'modelId', event.target.value)} required><option value="">Choose model</option>{models.filter((model) => model.isActive).map((model) => <option value={model.id} key={model.id}>{modelName(model)}</option>)}</select></label>{['imei', 'imei2'].map((field) => <label key={field}>IMEI {field === 'imei' ? '1' : '2'}<span className="phone-scan-input"><input className="input" value={phone[field]} onChange={(event) => setPhoneRow(phone.key, field, event.target.value.replace(/\D/g, '').slice(0, 15))} placeholder="Required · 15 digits" required type="text" inputMode="numeric" autoComplete="off" maxLength={15} pattern="[0-9]{15}" title="Enter a valid 15-digit IMEI." /><button type="button" title={`Read printed IMEI ${field === 'imei' ? '1' : '2'} with camera`} aria-label={`Read IMEI ${field === 'imei' ? '1' : '2'} with camera`} onClick={() => setScanTarget({ rowKey: phone.key, field })}><Camera size={16} /></button></span></label>)}<button type="button" className="btn btn-ghost btn-sm" disabled={receiptForm.phones.length === 1} onClick={() => setReceiptForm((current) => ({ ...current, phones: current.phones.filter((item) => item.key !== phone.key) }))}>Remove</button></div>)}</div>
+        <div className="phone-form-actions"><button type="button" className="btn btn-secondary" onClick={() => setReceiptForm((current) => ({ ...current, phones: [...current.phones, newPhoneRow()] }))}><Plus size={15} />Add phone</button><span>Read the printed digits below each barcode or enter both IMEIs manually. Each number must pass the IMEI check digit.</span><button className="btn btn-primary" disabled={working || !models.length}><Package size={16} />{working ? 'Saving receipt…' : 'Record stock receipt'}</button></div>
       </form>}
 
       {tab === 'models' && isAdmin && <section className="phone-model-layout"><form className="surface-card phone-form-panel" onSubmit={submitModel}><span className="section-kicker">MODEL CATALOGUE</span><h2>{modelForm.id ? 'Edit phone model' : 'Register a phone model'}</h2><div className="phone-form-grid"><label>Brand<input className="input" value={modelForm.brand} onChange={(event) => setModelForm({ ...modelForm, brand: event.target.value })} required maxLength={100} /></label><label>Model name<input className="input" value={modelForm.name} onChange={(event) => setModelForm({ ...modelForm, name: event.target.value })} required maxLength={160} /></label><label className="phone-form-wide">Description<textarea className="input" value={modelForm.description} onChange={(event) => setModelForm({ ...modelForm, description: event.target.value })} rows="3" maxLength={1000} /></label><label className="phone-form-wide">Image URL (optional)<input className="input" type="url" placeholder="https://…" value={modelForm.imageUrl} onChange={(event) => setModelForm({ ...modelForm, imageUrl: event.target.value })} /></label></div><div className="phone-form-actions"><button className="btn btn-primary" disabled={working}>{modelForm.id ? 'Save model' : 'Create model'}</button>{modelForm.id && <button type="button" className="btn btn-secondary" onClick={() => setModelForm({ id: '', brand: '', name: '', description: '', imageUrl: '' })}>Cancel edit</button>}</div></form>

@@ -10,6 +10,7 @@
 node_modules/
 **/node_modules/
 frontend/dist/
+frontend/public/tesseract/*.js
 
 # Uploaded visit evidence and runtime output
 **/uploads/

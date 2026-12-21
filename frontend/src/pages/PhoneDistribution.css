@@ -72,7 +72,7 @@
 .phone-form-wide { grid-column: 1 / -1; }
 .phone-count-chip { flex: 0 0 auto; padding: 7px 10px; border-radius: 999px; background: #f0edf9; color: #5c4893; font-size: 11px; font-weight: 700; }
 .phone-intake-list { display: grid; gap: 10px; }
-.phone-intake-row { display: grid; grid-template-columns: 25px minmax(150px, 1.2fr) repeat(3, minmax(140px, 1fr)) auto; align-items: end; gap: 9px; padding: 12px; border: 1px solid #e8eaf1; border-radius: 9px; background: #fcfcfe; }
+.phone-intake-row { display: grid; grid-template-columns: 25px minmax(150px, 1.2fr) repeat(2, minmax(140px, 1fr)) auto; align-items: end; gap: 9px; padding: 12px; border: 1px solid #e8eaf1; border-radius: 9px; background: #fcfcfe; }
 .phone-intake-row > b { align-self: center; color: #858da0; }
 .phone-scan-input { display: flex; align-items: center; gap: 4px; }
 .phone-scan-input .input { min-width: 0; }
@@ -125,13 +125,13 @@
 .phone-scan-modal { width: min(530px, 100%); }
 .phone-camera-preview { position: relative; overflow: hidden; margin: 15px 0 8px; border-radius: 9px; background: #181b23; }
 .phone-scan-modal .phone-camera-preview video { display: block; width: 100%; max-height: 52vh; margin: 0; object-fit: cover; }
-.phone-scan-target { position: absolute; inset: 43% 5% 8%; border: 2px solid rgba(255, 255, 255, .92); border-radius: 8px; box-shadow: 0 0 0 999px rgba(12, 16, 25, .2); pointer-events: none; }
+.phone-scan-target { position: absolute; inset: 44% 5% 29%; border: 2px solid rgba(255, 255, 255, .92); border-radius: 8px; box-shadow: 0 0 0 999px rgba(12, 16, 25, .2); pointer-events: none; }
 @media (max-width: 1100px) {
   .phone-stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .phone-stat:nth-child(5n) { border-right: 1px solid #edf0f5; }
   .phone-stat:nth-child(4n) { border-right: 0; }
   .phone-filter-panel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .phone-intake-row { grid-template-columns: 25px repeat(2, minmax(130px, 1fr)); }
+  .phone-intake-row { grid-template-columns: 25px repeat(3, minmax(130px, 1fr)) auto; }
   .phone-intake-row > b { grid-row: span 2; }
 }
 @media (max-width: 760px) {
