@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarcodeFormat, BrowserMultiFormatReader } from '@zxing/browser';
-import { DecodeHintType } from '@zxing/library';
+import { getDefaultScanner, scanImageData } from '@undecaf/zbar-wasm';
 import { ArrowLeftRight, Camera, Check, Clock3, Download, History, Package, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Upload, X } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
@@ -34,17 +33,18 @@ function StatusPill({ children, state = '' }) {
   return <span className={`phone-state phone-state-${String(state).toLowerCase()}`}>{String(children || '').replaceAll('_', ' ')}</span>;
 }
 
-function ScanCamera({ onDetected, onClose }) {
+function ScanCamera({ onDetected, onClose, targetField }) {
   const videoRef = useRef(null);
   const onDetectedRef = useRef(onDetected);
   const onCloseRef = useRef(onClose);
   onDetectedRef.current = onDetected;
   onCloseRef.current = onClose;
-  const [message, setMessage] = useState('Allow camera access, then point the camera at a phone barcode.');
+  const [message, setMessage] = useState('Allow camera access. Scanning starts automatically when a barcode is in view.');
   useEffect(() => {
     let active = true;
     let detected = false;
-    let controls;
+    let stream;
+    let scanTimer;
     const start = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         setMessage(window.isSecureContext === false
@@ -55,58 +55,73 @@ function ScanCamera({ onDetected, onClose }) {
       try {
         const video = videoRef.current;
         if (!video) return;
-        const hints = new Map([
-          [DecodeHintType.POSSIBLE_FORMATS, [
-            BarcodeFormat.CODE_128,
-            BarcodeFormat.CODE_39,
-            BarcodeFormat.CODE_93,
-            BarcodeFormat.EAN_13,
-            BarcodeFormat.EAN_8,
-            BarcodeFormat.ITF,
-            BarcodeFormat.UPC_A,
-            BarcodeFormat.UPC_E,
-            BarcodeFormat.QR_CODE,
-            BarcodeFormat.DATA_MATRIX,
-          ]],
-          [DecodeHintType.TRY_HARDER, true],
-        ]);
-        const reader = new BrowserMultiFormatReader(hints, {
-          delayBetweenScanSuccess: 500,
-          delayBetweenScanAttempts: 150,
-        });
-        controls = await reader.decodeFromConstraints(
-          {
-            audio: false,
-            video: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-              frameRate: { ideal: 30 },
-            },
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 30, max: 30 },
           },
-          video,
-          (result, _error, callbackControls) => {
-            if (!active || detected || !result) return;
-            detected = true;
-            callbackControls?.stop();
-            controls?.stop();
-            const value = result.getText();
+        });
+        video.srcObject = stream;
+        await video.play();
+        if (!active) return;
+
+        try {
+          const track = stream.getVideoTracks()[0];
+          const capabilities = track?.getCapabilities?.();
+          if (capabilities?.focusMode?.includes('continuous')) {
+            await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+          }
+        } catch { /* Continuous focus is optional and not exposed by every mobile browser. */ }
+
+        const scanner = await getDefaultScanner();
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) throw new Error('Canvas barcode scanning is unavailable.');
+        let scanningFrame = false;
+        let attempts = 0;
+        const scanFrame = async () => {
+          if (!active || detected) return;
+          if (scanningFrame || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+            scanTimer = window.setTimeout(scanFrame, 180);
+            return;
+          }
+          scanningFrame = true;
+          try {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const image = context.getImageData(0, 0, canvas.width, canvas.height);
+            const symbols = await scanImageData(image, scanner);
+            const values = symbols
+              .map((symbol) => symbol.decode('utf-8').trim())
+              .filter(Boolean);
+            const isImeiField = targetField === 'imei' || targetField === 'imei2';
+            const value = isImeiField
+              ? values.find((candidate) => /^\d{15}$/.test(candidate)) || values[0]
+              : values[0];
             if (value) {
+              detected = true;
+              stream?.getTracks().forEach((track) => track.stop());
               onDetectedRef.current(value);
               onCloseRef.current();
+              return;
             }
-          },
-        );
-        if (!active) controls.stop();
-        else {
-          try {
-            const cameraCapabilities = controls.streamVideoCapabilitiesGet?.(() => true);
-            if (cameraCapabilities?.focusMode?.includes('continuous')) {
-              await controls.streamVideoConstraintsApply?.({ advanced: [{ focusMode: 'continuous' }] });
+            attempts += 1;
+            if (attempts === 30 && active) {
+              setMessage('Still scanning. Bring one barcode closer, keep it inside the frame, and hold the phone steady while it focuses.');
             }
-          } catch { /* Continuous focus is optional and not exposed by every mobile browser. */ }
-          if (active) setMessage('Move the barcode into the scan box and hold steady while the camera focuses.');
-        }
+          } catch {
+            if (active) setMessage('Scanning is still starting. Keep the barcode in view and hold steady.');
+          } finally {
+            scanningFrame = false;
+            if (active && !detected) scanTimer = window.setTimeout(scanFrame, 160);
+          }
+        };
+        setMessage('Scanning automatically. Keep one barcode inside the frame and hold it steady.');
+        scanTimer = window.setTimeout(scanFrame, 220);
       } catch (error) {
         if (!active) return;
         if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
@@ -123,11 +138,12 @@ function ScanCamera({ onDetected, onClose }) {
     start();
     return () => {
       active = false;
-      controls?.stop();
+      window.clearTimeout(scanTimer);
+      stream?.getTracks().forEach((track) => track.stop());
       videoRef.current?.pause();
       if (videoRef.current) videoRef.current.srcObject = null;
     };
-  }, []);
+  }, [targetField]);
   return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><div className="phone-camera-preview"><video ref={videoRef} autoPlay playsInline muted aria-label="Barcode camera view" /><span className="phone-scan-target" aria-hidden="true" /></div><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
 }
 
@@ -430,6 +446,6 @@ export default function PhoneDistribution() {
 
     {history && <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistory(null); }}><section className="phone-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><div><span className="section-kicker">PHONE LIFECYCLE</span><h2 id="history-title">{modelName(history.phone.model)}</h2><p>{history.phone.serialNumber || '—'} · IMEI {history.phone.imei || '—'} · Current status: {history.phone.status}</p></div><button className="btn btn-ghost btn-sm" onClick={() => setHistory(null)} aria-label="Close history"><X size={18} /></button></header><div className="phone-history-list">{history.movements.map((move) => <article key={move.id}><span className="phone-history-dot" /><div><strong>{move.action.replaceAll('_', ' ')}</strong><time>{fmtDateTime(move.createdAt)}</time><p>{move.fromUser ? `From ${personName(move.fromUser)}` : move.fromAgent ? `From ${move.fromAgent.name}` : ''}{move.toUser ? ` → ${personName(move.toUser)}` : move.toAgent ? ` → ${move.toAgent.name}` : ''}</p>{move.notes && <small>{move.notes}</small>}</div><StatusPill state={move.newStatus}>{move.newStatus}</StatusPill></article>)}{!history.movements.length && <p>No recorded movements for this phone.</p>}</div></section></div>}
     {oneTimePassword && <div className="phone-modal-backdrop"><section className="phone-modal" role="dialog" aria-modal="true" aria-labelledby="temporary-password-title"><header><div><span className="section-kicker">SAVE THIS NOW</span><h2 id="temporary-password-title">Champion account created</h2><p>The temporary password is shown once. Share it securely with the Champion.</p></div></header><div className="phone-credentials"><p><b>Username</b><code>{oneTimePassword.username}</code></p><p><b>Email</b><code>{oneTimePassword.email}</code></p><p><b>Temporary password</b><code>{oneTimePassword.password}</code></p><small>Expires {fmtDateTime(oneTimePassword.expiresAt)}. The Champion must change it on first sign-in.</small></div><button className="btn btn-primary" onClick={() => { navigator.clipboard?.writeText(`Username: ${oneTimePassword.username}\nTemporary password: ${oneTimePassword.password}`).catch(() => {}); setOneTimePassword(null); }}>I have saved it</button></section></div>}
-    {scanTarget && <ScanCamera onClose={() => setScanTarget(null)} onDetected={(value) => setPhoneRow(scanTarget.rowKey, scanTarget.field, value)} />}
+    {scanTarget && <ScanCamera targetField={scanTarget.field} onClose={() => setScanTarget(null)} onDetected={(value) => setPhoneRow(scanTarget.rowKey, scanTarget.field, value)} />}
   </div>;
 }
