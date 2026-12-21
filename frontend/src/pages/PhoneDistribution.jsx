@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, BrowserMultiFormatReader } from '@zxing/browser';
+import { DecodeHintType } from '@zxing/library';
 import { ArrowLeftRight, Camera, Check, Clock3, Download, History, Package, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Upload, X } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
@@ -52,17 +53,38 @@ function ScanCamera({ onDetected, onClose }) {
         return;
       }
       try {
-        const reader = new BrowserMultiFormatReader();
+        const video = videoRef.current;
+        if (!video) return;
+        const hints = new Map([
+          [DecodeHintType.POSSIBLE_FORMATS, [
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.CODE_39,
+            BarcodeFormat.CODE_93,
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.ITF,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.QR_CODE,
+            BarcodeFormat.DATA_MATRIX,
+          ]],
+          [DecodeHintType.TRY_HARDER, true],
+        ]);
+        const reader = new BrowserMultiFormatReader(hints, {
+          delayBetweenScanSuccess: 500,
+          delayBetweenScanAttempts: 150,
+        });
         controls = await reader.decodeFromConstraints(
           {
             audio: false,
             video: {
               facingMode: { ideal: 'environment' },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 },
             },
           },
-          videoRef.current,
+          video,
           (result, _error, callbackControls) => {
             if (!active || detected || !result) return;
             detected = true;
@@ -76,7 +98,15 @@ function ScanCamera({ onDetected, onClose }) {
           },
         );
         if (!active) controls.stop();
-        else setMessage('Point the rear camera at the phone barcode.');
+        else {
+          try {
+            const cameraCapabilities = controls.streamVideoCapabilitiesGet?.(() => true);
+            if (cameraCapabilities?.focusMode?.includes('continuous')) {
+              await controls.streamVideoConstraintsApply?.({ advanced: [{ focusMode: 'continuous' }] });
+            }
+          } catch { /* Continuous focus is optional and not exposed by every mobile browser. */ }
+          if (active) setMessage('Move the barcode into the scan box and hold steady while the camera focuses.');
+        }
       } catch (error) {
         if (!active) return;
         if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
@@ -98,7 +128,7 @@ function ScanCamera({ onDetected, onClose }) {
       if (videoRef.current) videoRef.current.srcObject = null;
     };
   }, []);
-  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><video ref={videoRef} autoPlay playsInline muted aria-label="Barcode camera view" /><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
+  return <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="phone-modal phone-scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title"><header><div><h2 id="scan-title">Scan a phone barcode</h2><p>Scanned text goes into the selected identifier field.</p></div><button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close scanner"><X size={18} /></button></header><div className="phone-camera-preview"><video ref={videoRef} autoPlay playsInline muted aria-label="Barcode camera view" /><span className="phone-scan-target" aria-hidden="true" /></div><p className="phone-help">{message}</p><button className="btn btn-secondary" onClick={onClose}>Close scanner</button></section></div>;
 }
 
 export default function PhoneDistribution() {
