@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createWorker } from 'tesseract.js';
 import { ArrowLeftRight, Camera, Check, Clock3, Download, History, Package, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Upload, X } from 'lucide-react';
 import api, { resolveApiUrl } from '../api';
 import { useAuth } from '../AuthContext';
@@ -118,6 +117,7 @@ function ScanCamera({ onDetected, onClose, targetField }) {
 
         setMessage('Loading the on-device number reader…');
         const base = import.meta.env.BASE_URL;
+        const { createWorker } = await import('tesseract.js');
         worker = await createWorker('eng', 1, {
           workerPath: `${base}tesseract/worker.min.js`,
           corePath: `${base}tesseract/tesseract-core-lstm.wasm.js`,
