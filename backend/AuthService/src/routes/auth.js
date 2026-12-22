@@ -10,6 +10,13 @@ const { encryptPii } = require('../../../shared/pii');
 router.post('/login', async (req, res) => {
   const { username, password } = req.body;
   try {
+    if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+      return res.status(400).json({ error: 'Enter your username and password.' });
+    }
+    if (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) {
+      console.error('Login unavailable: JWT signing secrets are not configured.');
+      return res.status(503).json({ error: 'Sign-in is temporarily unavailable. Please contact an administrator.' });
+    }
     const identifier = String(username || '').trim();
     const user = await prisma.user.findFirst({ where: { OR: [{ username: identifier }, { email: identifier }] } });
     
@@ -24,10 +31,10 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ error: 'Temporary password expired. Contact an administrator for a new reset.' });
     }
 
-    const assignments = await prisma.tcTerritoryAssignment.findMany({
+    const assignments = user.role === 'TC' ? await prisma.tcTerritoryAssignment.findMany({
       where: { tcId: user.id, isActive: true },
       include: { territory: true }
-    });
+    }) : [];
 
     const tokenPayload = {
       id: user.id,
@@ -39,10 +46,13 @@ router.post('/login', async (req, res) => {
     const token = jwt.sign(tokenPayload, process.env.JWT_SECRET, { expiresIn: '1d' });
     const refreshToken = jwt.sign({ id: user.id, tokenVersion: user.tokenVersion }, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d' });
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLogin: new Date() }
-    });
+    // This timestamp is useful telemetry, but a stale optional column must not
+    // prevent an otherwise valid user from signing in.
+    try {
+      await prisma.user.update({ where: { id: user.id }, data: { lastLogin: new Date() } });
+    } catch (error) {
+      console.error('Could not update last-login timestamp:', error.code || error.name);
+    }
 
     await logAction(user.id, 'LOGIN', 'User', user.id, null, req);
 
@@ -69,7 +79,7 @@ router.post('/login', async (req, res) => {
     const errorCode = error.code || error.errorCode;
     const databaseUnavailable = error.name === 'PrismaClientInitializationError'
       || ['P1001', 'P1002', 'P2024'].includes(errorCode);
-    console.error('Login error:', errorCode || error.name);
+    console.error('Login error:', { name: error.name, code: errorCode, message: error.message });
     res.status(databaseUnavailable ? 503 : 500).json({
       error: databaseUnavailable
         ? 'Sign-in is temporarily unavailable. Please try again shortly.'

@@ -249,6 +249,18 @@ export default function PhoneDistribution() {
   const [champions, setChampions] = useState([]);
   const [users, setUsers] = useState([]);
   const [agents, setAgents] = useState([]);
+  const [agentTotal, setAgentTotal] = useState(0);
+  const [agentPages, setAgentPages] = useState(0);
+  const [agentPage, setAgentPage] = useState(1);
+  const [agentSearch, setAgentSearch] = useState('');
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [exportingAgents, setExportingAgents] = useState(false);
+  const [recipientAgents, setRecipientAgents] = useState([]);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [agentFilterSearch, setAgentFilterSearch] = useState('');
+  const [agentFilterOptions, setAgentFilterOptions] = useState([]);
+  const [districts, setDistricts] = useState([]);
+  const [selectedDistrictId, setSelectedDistrictId] = useState('');
   const [territories, setTerritories] = useState([]);
   const [audit, setAudit] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -269,6 +281,7 @@ export default function PhoneDistribution() {
   const [recipient, setRecipient] = useState('');
   const [reason, setReason] = useState('');
   const [transferStatus, setTransferStatus] = useState('');
+  const [transferSearch, setTransferSearch] = useState('');
   const refreshRef = useRef(() => {});
 
   const loadDashboard = useCallback(async () => {
@@ -283,18 +296,24 @@ export default function PhoneDistribution() {
   }, [filters, page]);
 
   const loadTransfers = useCallback(async () => {
-    const { data } = await api.get(`${ROOT}/transfers`, { params: { status: transferStatus || undefined } });
+    const { data } = await api.get(`${ROOT}/transfers`, { params: { status: transferStatus || undefined, search: transferSearch.trim() || undefined } });
     setTransfers(data.data || []);
-  }, [transferStatus]);
+  }, [transferSearch, transferStatus]);
 
   const loadLookups = useCallback(async () => {
-    const jobs = [api.get(`${ROOT}/models`), api.get(`${ROOT}/agents`), api.get(`${ROOT}/champions`, { params: isAdmin ? { includeInactive: 'true' } : undefined }), api.get(`${ROOT}/users`)];
-    const [modelResult, agentResult, championResult, userResult] = await Promise.all(jobs);
+    const jobs = [api.get(`${ROOT}/models`), api.get(`${ROOT}/champions`, { params: isAdmin ? { includeInactive: 'true' } : undefined }), api.get(`${ROOT}/users`)];
+    const [modelResult, championResult, userResult] = await Promise.all(jobs);
     setModels(modelResult.data.data || []);
-    setAgents(agentResult.data.data || []);
     setChampions(championResult.data.data || []);
     setUsers(userResult.data.data || []);
   }, [isAdmin]);
+
+  const loadAgents = useCallback(async (requestedPage = agentPage, search = agentSearch) => {
+    const { data } = await api.get(`${ROOT}/agents`, { params: { page: requestedPage, limit: 20, search: search.trim() || undefined } });
+    setAgents(data.data || []);
+    setAgentTotal(data.total || 0);
+    setAgentPages(data.pages || 0);
+  }, [agentPage, agentSearch]);
 
   const loadAudit = useCallback(async () => {
     if (!isAdmin) return;
@@ -317,10 +336,62 @@ export default function PhoneDistribution() {
   useEffect(() => { loadInventory(page).catch((err) => setError(err.response?.data?.error || 'Could not load inventory.')); }, [loadInventory, page]);
   useEffect(() => { loadTransfers().catch((err) => setError(err.response?.data?.error || 'Could not load transfers.')); }, [loadTransfers]);
   useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setAgentsLoading(true);
+      loadAgents().catch((err) => { if (active) setError(err.response?.data?.error || 'Could not load Agents.'); })
+        .finally(() => { if (active) setAgentsLoading(false); });
+    }, 220);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [loadAgents]);
+  useEffect(() => {
     if (tab !== 'champions') return;
     const params = isAdmin && selectedTcId ? { tcId: selectedTcId } : undefined;
-    api.get(`${ROOT}/territories`, { params }).then(({ data }) => setTerritories(data.data || [])).catch((err) => setError(err.response?.data?.error || 'Could not load assigned territories.'));
+    setDistricts([]);
+    setTerritories([]);
+    setSelectedDistrictId('');
+    setChampionForm((current) => ({ ...current, territoryId: '' }));
+    if (isAdmin && !selectedTcId) return;
+    api.get(`${ROOT}/territories`, { params }).then(({ data }) => setDistricts(data.data || [])).catch((err) => setError(err.response?.data?.error || 'Could not load assigned districts.'));
   }, [isAdmin, selectedTcId, tab]);
+
+  useEffect(() => {
+    if (tab !== 'champions' || !selectedDistrictId) {
+      setTerritories([]);
+      return;
+    }
+    const params = { parentId: selectedDistrictId, ...(isAdmin ? { tcId: selectedTcId } : {}) };
+    api.get(`${ROOT}/territories`, { params }).then(({ data }) => setTerritories(data.data || [])).catch((err) => setError(err.response?.data?.error || 'Could not load sectors in this district.'));
+  }, [isAdmin, selectedDistrictId, selectedTcId, tab]);
+
+  useEffect(() => {
+    if (tab !== 'inventory' || !selectedPhones.length || isAdmin || recipientSearch.trim().length < 2) {
+      setRecipientAgents([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api.get(`${ROOT}/agents`, { params: { page: 1, limit: 50, search: recipientSearch.trim() } })
+        .then(({ data }) => { if (active) setRecipientAgents(data.data || []); })
+        .catch(() => { if (active) setRecipientAgents([]); });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [isAdmin, recipientSearch, selectedPhones.length, tab]);
+
+  useEffect(() => {
+    const shouldSearch = tab === 'inventory' && ((isAdmin && filters.holderRole === 'AGENT') || !isAdmin);
+    if (!shouldSearch || agentFilterSearch.trim().length < 2) {
+      setAgentFilterOptions([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api.get(`${ROOT}/agents`, { params: { page: 1, limit: 50, search: agentFilterSearch.trim() } })
+        .then(({ data }) => { if (active) setAgentFilterOptions(data.data || []); })
+        .catch(() => { if (active) setAgentFilterOptions([]); });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [agentFilterSearch, filters.holderRole, isAdmin, tab]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -418,7 +489,7 @@ export default function PhoneDistribution() {
     try {
       const { data } = await api.post(`${ROOT}/transfers`, { phoneIds: selectedPhones, ...(recipientAgentId ? { recipientAgentId } : { recipientUserId }), reason });
       addToast(data.recipientAcknowledgement === 'Distributor-confirmed handoff' ? 'Agent handoff recorded.' : 'Transfer request sent. The recipient will be notified.');
-      setSelectedPhones([]); setRecipient(''); setReason(''); await refresh();
+      setSelectedPhones([]); setRecipient(''); setRecipientSearch(''); setReason(''); await refresh(); await loadAgents();
     } catch (err) { addToast(err.response?.data?.error || 'Transfer could not be created.', 'error'); }
     finally { setWorking(false); }
   };
@@ -427,6 +498,21 @@ export default function PhoneDistribution() {
     setWorking(true);
     try { await api.post(`${ROOT}/transfers/${transfer.id}/${action}`, {}); addToast(`Transfer ${action}ed.`); await refresh(); }
     catch (err) { addToast(err.response?.data?.error || `Could not ${action} transfer.`, 'error'); }
+    finally { setWorking(false); }
+  };
+
+  const reverseTransfer = async (transfer) => {
+    const phones = transfer.items?.map(({ phone }) => phone.imei || phone.serialNumber || phone.id.slice(0, 8)).join(', ') || 'selected phones';
+    if (!window.confirm(`Return ${transfer.items?.length || 0} phone(s) from ${transfer.recipientAgent?.name || 'the Agent'} to ${personName(transfer.senderUser)}?\n\n${phones}`)) return;
+    const note = window.prompt('Reason for reversing this handoff:', 'Phone handoff entered in error');
+    if (!note?.trim()) return;
+    setWorking(true);
+    try {
+      await api.post(`${ROOT}/transfers/${transfer.id}/reverse`, { note: note.trim() });
+      addToast('Agent handoff reversed; the phones are back with the sender.');
+      await refresh();
+      await loadAgents();
+    } catch (err) { addToast(err.response?.data?.error || 'The handoff could not be reversed.', 'error'); }
     finally { setWorking(false); }
   };
 
@@ -446,6 +532,44 @@ export default function PhoneDistribution() {
     ['Model', 'Serial number', 'IMEI', 'IMEI 2', 'Status', 'Current holder', 'Received'],
     ...inventory.map((phone) => [modelName(phone.model), phone.serialNumber, phone.imei, phone.imei2, phone.pendingTransfer ? 'TRANSFER_PENDING' : phone.status, holderName(phone), phone.receivedAt]),
   ]);
+
+  const downloadAgentPhoneList = async () => {
+    setExportingAgents(true);
+    try {
+      const search = agentSearch.trim() || undefined;
+      const first = await api.get(`${ROOT}/agents`, { params: { page: 1, limit: 100, search } });
+      const allAgents = [...(first.data.data || [])];
+      for (let pageNumber = 2; pageNumber <= (first.data.pages || 0); pageNumber += 1) {
+        const { data } = await api.get(`${ROOT}/agents`, { params: { page: pageNumber, limit: 100, search } });
+        allAgents.push(...(data.data || []));
+      }
+      const rows = allAgents.flatMap((agent) => {
+        const phonesHeld = agent.phonesHeld || [];
+        const base = [agent.name, agent.agentId, agent.phoneNumber, agent.businessName, agent.territory?.name, agent.sector?.name, personName(agent.champion), agent.phoneCount, agent.allocationLimit];
+        return phonesHeld.length
+          ? phonesHeld.map((phone) => [...base, modelName(phone.model), phone.serialNumber, phone.imei, phone.imei2])
+          : [[...base, '', '', '', '']];
+      });
+      saveCsv('macye-macye-agent-phone-list.csv', [
+        ['Agent', 'Agent ID', 'Phone number', 'Business', 'District', 'Sector', 'Assigned Champion', 'Phone count', 'Agent limit', 'Phone model', 'Serial number', 'IMEI 1', 'IMEI 2'],
+        ...rows,
+      ]);
+      addToast(`Downloaded phone details for ${allAgents.length.toLocaleString()} Agents.`);
+    } catch (err) { addToast(err.response?.data?.error || 'Agent phone list could not be downloaded.', 'error'); }
+    finally { setExportingAgents(false); }
+  };
+
+  const matchingRecipients = users.filter((person) => {
+    const query = recipientSearch.trim().toLowerCase();
+    if (!query) return false;
+    return [personName(person), person.email, person.phoneNumber, person.role].some((value) => String(value || '').toLowerCase().includes(query));
+  });
+  const matchingTransfers = transfers.filter((transfer) => {
+    const query = transferSearch.trim().toLowerCase();
+    if (!query) return true;
+    const phoneText = (transfer.items || []).flatMap(({ phone }) => [phone.serialNumber, phone.imei, phone.imei2, phone.model?.brand, phone.model?.name]).join(' ');
+    return [personName(transfer.senderUser), personName(transfer.recipientUser), personName(transfer.requestedBy), transfer.recipientAgent?.name, transfer.recipientAgent?.agentId, transfer.status, phoneText].some((value) => String(value || '').toLowerCase().includes(query));
+  });
 
   const statTiles = [
     ['Phones received', dashboard?.counts?.totalReceived], ['Organization stock', dashboard?.counts?.organizationStock],
@@ -475,7 +599,23 @@ export default function PhoneDistribution() {
           </article>}
         </section>
         <section className="surface-card phone-panel phone-quick-actions"><div><h2>Stock actions</h2><p>Register incoming phones, inspect each phone’s movement history, or send stock to an authorized recipient.</p></div><div><button className="btn btn-secondary" onClick={() => setTab('inventory')}>Open inventory</button>{isAdmin && <button className="btn btn-primary" onClick={() => setTab('receive')}><Plus size={16} />Record a receipt</button>}</div></section>
-        {!isAdmin && <section className="surface-card phone-panel"><div className="phone-panel-heading"><div><span className="section-kicker">AGENT NETWORK</span><h2>Agents in your assigned area</h2><p>Current active allocation is shown here. Each Agent can hold up to the configured limit.</p></div><button className="btn btn-secondary btn-sm" onClick={() => setTab('inventory')}>View assigned phones</button></div><div className="phone-agent-directory">{agents.map((agent) => <article key={agent.id}><div><strong>{agent.name}</strong><span>{agent.agentId}{agent.businessName ? ` · ${agent.businessName}` : ''}</span><small>{agent.territory?.name || 'Assigned territory'}{agent.sector?.name ? ` · ${agent.sector.name}` : ''}</small></div><span className="phone-allocation-count">{agent.phoneCount} / {agent.allocationLimit} phones</span></article>)}{!agents.length && <EmptyState title="No active Agents in this area" message="When active Agents are available in your assignment, they will appear here." />}</div></section>}
+        <section className="surface-card phone-panel">
+          <div className="phone-panel-heading"><div><span className="section-kicker">AGENT NETWORK</span><h2>{isAdmin ? 'Agent phone distribution' : 'Agents in your assigned area'}</h2><p>Search and page through Agents; their current assigned phones are listed with each record.</p></div><button className="btn btn-secondary btn-sm" onClick={() => setTab('inventory')}>View assigned phones</button></div>
+          <div className="phone-agent-toolbar">
+            <label className="phone-search"><Search size={17} /><input className="input" type="search" placeholder="Search name, ID, phone, sector or Champion" value={agentSearch} onChange={(event) => { setAgentSearch(event.target.value); setAgentPage(1); }} /></label>
+            <span className="phone-result-count">{agentTotal.toLocaleString()} Agents</span>
+            <button className="btn btn-secondary btn-sm" onClick={downloadAgentPhoneList} disabled={!agentTotal || exportingAgents}><Download size={15} />{exportingAgents ? 'Preparing CSV…' : 'Download agent phone list'}</button>
+          </div>
+          <div className="phone-agent-directory">
+            {agents.map((agent) => <article key={agent.id}>
+              <div><strong>{agent.name}</strong><span>{agent.agentId}{agent.businessName ? ` · ${agent.businessName}` : ''}</span><small>{agent.territory?.name || 'Assigned district'}{agent.sector?.name ? ` · ${agent.sector.name}` : ''}{agent.champion ? ` · Champion: ${personName(agent.champion)}` : ''}</small>
+                <div className="phone-agent-held-list">{agent.phonesHeld?.length ? agent.phonesHeld.map((phone) => <span key={phone.id}>{modelName(phone.model)} · {phone.serialNumber || `IMEI …${String(phone.imei || '').slice(-4)}`}</span>) : <span>No phones assigned</span>}</div>
+              </div><span className="phone-allocation-count">{agent.phoneCount} / {agent.allocationLimit} phones</span>
+            </article>)}
+            {!agents.length && <EmptyState title={agentsLoading ? 'Loading Agents…' : 'No active Agents found'} message={agentSearch ? 'Try a different search.' : 'When active Agents are available in your assignment, they will appear here.'} />}
+          </div>
+          <footer className="phone-table-footer"><span>Page {agentPage} of {Math.max(agentPages, 1)}</span><div><button className="btn btn-secondary btn-sm" disabled={agentPage <= 1 || agentsLoading} onClick={() => setAgentPage((value) => value - 1)}>Previous</button><button className="btn btn-secondary btn-sm" disabled={!agentPages || agentPage >= agentPages || agentsLoading} onClick={() => setAgentPage((value) => value + 1)}>Next</button></div></footer>
+        </section>
       </>}
 
       {tab === 'inventory' && <>
@@ -484,7 +624,7 @@ export default function PhoneDistribution() {
           <select className="input" value={filters.status} onChange={(event) => updateFilter('status', event.target.value)}><option value="">All phone statuses</option>{STATUS.map((item) => <option key={item} value={item}>{item.replaceAll('_', ' ')}</option>)}</select>
           <select className="input" value={filters.modelId} onChange={(event) => updateFilter('modelId', event.target.value)}><option value="">All models</option>{models.map((model) => <option key={model.id} value={model.id}>{modelName(model)}</option>)}</select>
           {isAdmin && <select className="input" value={filters.holderRole} onChange={(event) => { setFilters((current) => ({ ...current, holderRole: event.target.value, holderUserId: '', agentId: '' })); setPage(1); }}><option value="">All holders</option><option value="ORGANIZATION">Organization stock</option><option value="TC">TCs</option><option value="PHONE_CHAMPION">Champions</option><option value="AGENT">Agents</option></select>}
-          {((isAdmin && filters.holderRole === 'AGENT') || !isAdmin) && <select className="input" value={filters.agentId} onChange={(event) => updateFilter('agentId', event.target.value)}><option value="">All agents</option>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} · {agent.agentId}</option>)}</select>}
+          {((isAdmin && filters.holderRole === 'AGENT') || !isAdmin) && <><label className="phone-search"><Search size={17} /><input className="input" type="search" placeholder="Search agent name or ID" value={agentFilterSearch} onChange={(event) => setAgentFilterSearch(event.target.value)} /></label><select className="input" value={filters.agentId} onChange={(event) => updateFilter('agentId', event.target.value)}><option value="">{agentFilterSearch.trim().length < 2 ? 'Type 2+ characters to find an agent' : 'All matching agents'}</option>{agentFilterOptions.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} · {agent.agentId} · {agent.territory?.name || 'District'}{agent.sector?.name ? ` / ${agent.sector.name}` : ''}</option>)}</select></>}
           {isAdmin && ['TC', 'PHONE_CHAMPION'].includes(filters.holderRole) && <select className="input" value={filters.holderUserId} onChange={(event) => updateFilter('holderUserId', event.target.value)}><option value="">All {filters.holderRole === 'TC' ? 'TCs' : 'Champions'}</option>{users.filter((item) => item.role === filters.holderRole).map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select>}
           <label className="phone-date">Received from<input className="input" type="date" value={filters.fromDate} onChange={(event) => updateFilter('fromDate', event.target.value)} /></label>
           <label className="phone-date">Received to<input className="input" type="date" value={filters.toDate} onChange={(event) => updateFilter('toDate', event.target.value)} /></label>
@@ -495,7 +635,8 @@ export default function PhoneDistribution() {
         {selectedPhones.length > 0 && <form className="surface-card phone-transfer-compose" onSubmit={submitTransfer}>
           <div><span className="section-kicker">NEW HANDOFF</span><h2>{selectedPhones.length} selected phone{selectedPhones.length === 1 ? '' : 's'}</h2><p>{isAdmin ? 'Central stock sent to a TC or Phone Champion requires recipient acceptance.' : 'Agent handoffs are recorded as confirmed by you; handoffs to a Champion require that Champion to accept.'}</p></div>
           <div className="phone-compose-fields">
-            <label>Recipient<select className="input" required value={recipient} onChange={(event) => setRecipient(event.target.value)}><option value="">Choose recipient</option>{isAdmin ? users.map((person) => <option key={person.id} value={person.id}>{personName(person)} · {person.role === 'TC' ? 'TC' : 'Champion'}</option>) : <optgroup label="Agents">{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} · {agent.agentId} · {agent.phoneCount}/{agent.allocationLimit}</option>)}</optgroup>}{isTc && <optgroup label="Champions">{users.filter((person) => person.role === 'PHONE_CHAMPION').map((person) => <option key={person.id} value={`user:${person.id}`}>{personName(person)}</option>)}</optgroup>}</select></label>
+            <label>Search recipient<input className="input" type="search" value={recipientSearch} onChange={(event) => { setRecipientSearch(event.target.value); setRecipient(''); }} placeholder={isAdmin ? 'Search TC or Champion name, phone or email' : 'Search Agent name or ID; Champions listed too'} /></label>
+            <label>Recipient<select className="input" required value={recipient} onChange={(event) => setRecipient(event.target.value)}><option value="">{recipientSearch.trim().length < 2 ? 'Type at least 2 characters' : 'Choose a matching recipient'}</option>{isAdmin ? matchingRecipients.filter((person) => ['TC', 'PHONE_CHAMPION'].includes(person.role)).map((person) => <option key={person.id} value={person.id}>{personName(person)} · {person.role === 'TC' ? 'TC' : 'Champion'} · {person.phoneNumber || person.email}</option>) : <>{recipientAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name} · {agent.agentId} · {agent.territory?.name || 'District'}{agent.sector?.name ? ` / ${agent.sector.name}` : ''} · {agent.phoneCount}/{agent.allocationLimit} phones</option>)}{isTc && matchingRecipients.filter((person) => person.role === 'PHONE_CHAMPION').map((person) => <option key={person.id} value={`user:${person.id}`}>{personName(person)} · Champion · {person.phoneNumber || person.email}</option>)}</>}</select></label>
             <label>Reason / handoff note<input className="input" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Optional reference or handoff notes" /></label>
             <button className="btn btn-primary" disabled={working || !recipient}><ArrowLeftRight size={16} />{working ? 'Submitting…' : 'Submit handoff'}</button>
             <button type="button" className="btn btn-ghost" onClick={() => setSelectedPhones([])}>Clear selection</button>
@@ -513,9 +654,9 @@ export default function PhoneDistribution() {
         </tbody></table></div><footer className="phone-table-footer"><span>Page {inventoryMeta.page} of {Math.max(inventoryMeta.pages, 1)}</span><div><button className="btn btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button className="btn btn-secondary btn-sm" disabled={page >= inventoryMeta.pages} onClick={() => setPage((value) => value + 1)}>Next</button></div></footer></section>
       </>}
 
-      {tab === 'transfers' && <section className="surface-card phone-table-card"><div className="phone-panel-heading phone-transfer-filter"><div><span className="section-kicker">AUDITABLE STOCK MOVES</span><h2>Transfer requests and completed handoffs</h2><p>Pending requests reserve their phones until accepted, rejected, or cancelled.</p></div><select className="input" value={transferStatus} onChange={(event) => setTransferStatus(event.target.value)}><option value="">All statuses</option>{TRANSFER_STATUS.map((item) => <option key={item} value={item}>{item}</option>)}</select></div><div className="phone-transfer-list">
-        {transfers.map((transfer) => <article className="phone-transfer-card" key={transfer.id}><div className="phone-transfer-card-top"><div><StatusPill state={transfer.status}>{transfer.status}</StatusPill><span>{fmtDateTime(transfer.requestedAt)}</span></div><strong>{transfer.items?.length || 0} phone{transfer.items?.length === 1 ? '' : 's'}</strong></div><p><b>From:</b> {transfer.senderUser ? `${personName(transfer.senderUser)} (${transfer.senderUser.role})` : 'Organization stock'} <span>→</span> <b>To:</b> {transfer.recipientAgent ? `${transfer.recipientAgent.name} · ${transfer.recipientAgent.agentId}` : personName(transfer.recipientUser)}</p><p><b>Initiated by:</b> {personName(transfer.requestedBy)}{transfer.reason ? ` · ${transfer.reason}` : ''}</p><div className="phone-transfer-items">{transfer.items?.map(({ phone }) => <span key={phone.id}>{phone.serialNumber || phone.imei || phone.id.slice(0, 8)} · {modelName(phone.model)}</span>)}</div>{transfer.status === 'PENDING' && transfer.recipientUserId === user?.id && <div className="phone-transfer-actions"><button className="btn btn-primary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'accept')}><Check size={14} />Accept</button><button className="btn btn-secondary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'reject')}>Reject</button></div>}{transfer.status === 'PENDING' && transfer.requestedById === user?.id && <div className="phone-transfer-actions"><button className="btn btn-secondary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'cancel')}>Cancel request</button></div>}</article>)}
-        {!transfers.length && <EmptyState title="No transfers found" message="New transfers will appear here, with real-time updates when available." />}
+      {tab === 'transfers' && <section className="surface-card phone-table-card"><div className="phone-panel-heading phone-transfer-filter"><div><span className="section-kicker">AUDITABLE STOCK MOVES</span><h2>Transfer requests and completed handoffs</h2><p>Search Agent, initiator or either IMEI to find a specific handoff.</p></div><input className="input" type="search" value={transferSearch} onChange={(event) => setTransferSearch(event.target.value)} placeholder="Search name, Agent, IMEI" /><select className="input" value={transferStatus} onChange={(event) => setTransferStatus(event.target.value)}><option value="">All statuses</option>{TRANSFER_STATUS.map((item) => <option key={item} value={item}>{item}</option>)}</select></div><div className="phone-transfer-list">
+        {matchingTransfers.map((transfer) => <article className="phone-transfer-card" key={transfer.id}><div className="phone-transfer-card-top"><div><StatusPill state={transfer.status}>{transfer.status}</StatusPill><span>{fmtDateTime(transfer.requestedAt)}</span></div><strong>{transfer.items?.length || 0} phone{transfer.items?.length === 1 ? '' : 's'}</strong></div><p><b>From:</b> {transfer.senderUser ? `${personName(transfer.senderUser)} (${transfer.senderUser.role})` : 'Organization stock'} <span>→</span> <b>To:</b> {transfer.recipientAgent ? `${transfer.recipientAgent.name} · ${transfer.recipientAgent.agentId}` : personName(transfer.recipientUser)}</p><p><b>Initiated by:</b> {personName(transfer.requestedBy)}{transfer.reason ? ` · ${transfer.reason}` : ''}</p><div className="phone-transfer-items">{transfer.items?.map(({ phone }) => <span key={phone.id}>{phone.serialNumber || 'No serial'} · IMEI 1 {phone.imei || '—'} · IMEI 2 {phone.imei2 || '—'} · {modelName(phone.model)}</span>)}</div>{transfer.status === 'PENDING' && transfer.recipientUserId === user?.id && <div className="phone-transfer-actions"><button className="btn btn-primary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'accept')}><Check size={14} />Accept</button><button className="btn btn-secondary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'reject')}>Reject</button></div>}{transfer.status === 'PENDING' && transfer.requestedById === user?.id && <div className="phone-transfer-actions"><button className="btn btn-secondary btn-sm" disabled={working} onClick={() => decideTransfer(transfer, 'cancel')}>Cancel request</button></div>}{transfer.status === 'ACCEPTED' && transfer.recipientAgentId && (isAdmin || transfer.requestedById === user?.id) && <div className="phone-transfer-actions"><button className="btn btn-secondary btn-sm" disabled={working} onClick={() => reverseTransfer(transfer)}><ArrowLeftRight size={14} />Reverse Agent handoff</button></div>}</article>)}
+        {!matchingTransfers.length && <EmptyState title="No transfers found" message="No transfer matches the current filters. Search by the full IMEI if you are checking a specific phone." />}
       </div></section>}
 
       {tab === 'receive' && isAdmin && <form className="surface-card phone-form-panel" onSubmit={submitReceipt}><div className="phone-panel-heading"><div><span className="section-kicker">STOCK INTAKE</span><h2>Record phones received</h2><p>Register both 15-digit IMEI numbers for every device. The camera reads the printed digits below each barcode; duplicate identifiers are rejected.</p></div><span className="phone-count-chip">{receiptForm.phones.length} device{receiptForm.phones.length === 1 ? '' : 's'}</span></div><div className="phone-form-grid"><label>Supplying company<input className="input" value={receiptForm.supplier} onChange={(event) => setReceiptForm({ ...receiptForm, supplier: event.target.value })} required maxLength={180} /></label><label>Date received<input className="input" type="date" value={receiptForm.receivedAt} onChange={(event) => setReceiptForm({ ...receiptForm, receivedAt: event.target.value })} required /></label><label>Receipt / delivery reference<input className="input" value={receiptForm.reference} onChange={(event) => setReceiptForm({ ...receiptForm, reference: event.target.value })} maxLength={180} /></label><label>Notes<input className="input" value={receiptForm.notes} onChange={(event) => setReceiptForm({ ...receiptForm, notes: event.target.value })} maxLength={2000} /></label></div>
@@ -526,10 +667,10 @@ export default function PhoneDistribution() {
       {tab === 'models' && isAdmin && <section className="phone-model-layout"><form className="surface-card phone-form-panel" onSubmit={submitModel}><span className="section-kicker">MODEL CATALOGUE</span><h2>{modelForm.id ? 'Edit phone model' : 'Register a phone model'}</h2><div className="phone-form-grid"><label>Brand<input className="input" value={modelForm.brand} onChange={(event) => setModelForm({ ...modelForm, brand: event.target.value })} required maxLength={100} /></label><label>Model name<input className="input" value={modelForm.name} onChange={(event) => setModelForm({ ...modelForm, name: event.target.value })} required maxLength={160} /></label><label className="phone-form-wide">Description<textarea className="input" value={modelForm.description} onChange={(event) => setModelForm({ ...modelForm, description: event.target.value })} rows="3" maxLength={1000} /></label><label className="phone-form-wide">Image URL (optional)<input className="input" type="url" placeholder="https://…" value={modelForm.imageUrl} onChange={(event) => setModelForm({ ...modelForm, imageUrl: event.target.value })} /></label></div><div className="phone-form-actions"><button className="btn btn-primary" disabled={working}>{modelForm.id ? 'Save model' : 'Create model'}</button>{modelForm.id && <button type="button" className="btn btn-secondary" onClick={() => setModelForm({ id: '', brand: '', name: '', description: '', imageUrl: '' })}>Cancel edit</button>}</div></form>
         <section className="surface-card phone-panel"><h2>Available models</h2><div className="phone-model-list">{models.map((model) => <article key={model.id}><div className="phone-model-photo">{model.imagePath || model.imageUrl ? <img src={model.imagePath || model.imageUrl} alt="" /> : <Smartphone size={22} />}</div><div className="phone-model-copy"><strong>{modelName(model)}</strong><span>{model.description || `${model._count?.phones || 0} phones registered`}</span><StatusPill state={model.isActive ? 'available' : 'inactive'}>{model.isActive ? 'Active' : 'Inactive'}</StatusPill></div><label className="phone-upload-btn"><Upload size={15} />Upload image<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => uploadModelImage(model.id, event.target.files?.[0])} /></label><button className="btn btn-secondary btn-sm" onClick={() => setModelForm({ id: model.id, brand: model.brand, name: model.name, description: model.description || '', imageUrl: model.imageUrl || '' })}>Edit</button><button className="btn btn-secondary btn-sm" onClick={async () => { try { await api.patch(`${ROOT}/models/${model.id}`, { isActive: !model.isActive }); await loadLookups(); } catch (err) { addToast(err.response?.data?.error || 'Model update failed.', 'error'); } }}>{model.isActive ? 'Deactivate' : 'Activate'}</button></article>)}{!models.length && <EmptyState title="No models yet" message="Create a phone model before recording stock." />}</div></section></section>}
 
-      {tab === 'champions' && (isAdmin || isTc) && <section className="phone-model-layout"><form className="surface-card phone-form-panel" onSubmit={submitChampion}><span className="section-kicker">CHAMPION ACCESS</span><h2>Register or assign a Champion</h2><p>New accounts must use a unique email and phone number. The temporary password appears once and expires after 24 hours.</p>{isAdmin && <label>Managing TC<select className="input" value={selectedTcId} onChange={(event) => { setSelectedTcId(event.target.value); setChampionForm((current) => ({ ...current, territoryId: '' })); }} required><option value="">Choose a TC</option>{users.filter((person) => person.role === 'TC').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}<div className="phone-form-grid"><label>First name<input className="input" value={championForm.firstName} onChange={(event) => setChampionForm({ ...championForm, firstName: event.target.value })} required /></label><label>Last name<input className="input" value={championForm.lastName} onChange={(event) => setChampionForm({ ...championForm, lastName: event.target.value })} required /></label><label>Email<input className="input" type="email" value={championForm.email} onChange={(event) => setChampionForm({ ...championForm, email: event.target.value })} required /></label><label>Phone number<input className="input" type="tel" value={championForm.phoneNumber} onChange={(event) => setChampionForm({ ...championForm, phoneNumber: event.target.value })} /></label><label className="phone-form-wide">Assigned territory<select className="input" value={championForm.territoryId} onChange={(event) => setChampionForm({ ...championForm, territoryId: event.target.value })} required><option value="">Choose assigned territory</option>{territories.map((territory) => <option key={territory.id} value={territory.id}>{territory.name} · {territory.type}</option>)}</select></label></div><button className="btn btn-primary" disabled={working || (isAdmin && !selectedTcId)}><ShieldCheck size={16} />{working ? 'Saving…' : 'Save Champion assignment'}</button></form>
+      {tab === 'champions' && (isAdmin || isTc) && <section className="phone-model-layout"><form className="surface-card phone-form-panel" onSubmit={submitChampion}><span className="section-kicker">CHAMPION ACCESS</span><h2>Register or assign a Champion</h2><p>New accounts must use a unique email and phone number. The temporary password appears once and expires after 24 hours.</p>{isAdmin && <label>Managing TC<select className="input" value={selectedTcId} onChange={(event) => { setSelectedTcId(event.target.value); setSelectedDistrictId(''); setChampionForm((current) => ({ ...current, territoryId: '' })); }} required><option value="">Choose a TC</option>{users.filter((person) => person.role === 'TC').map((person) => <option key={person.id} value={person.id}>{personName(person)}</option>)}</select></label>}<div className="phone-form-grid"><label>First name<input className="input" value={championForm.firstName} onChange={(event) => setChampionForm({ ...championForm, firstName: event.target.value })} required /></label><label>Last name<input className="input" value={championForm.lastName} onChange={(event) => setChampionForm({ ...championForm, lastName: event.target.value })} required /></label><label>Email<input className="input" type="email" value={championForm.email} onChange={(event) => setChampionForm({ ...championForm, email: event.target.value })} required /></label><label>Phone number<input className="input" type="tel" value={championForm.phoneNumber} onChange={(event) => setChampionForm({ ...championForm, phoneNumber: event.target.value })} /></label><label className="phone-form-wide">District<select className="input" value={selectedDistrictId} onChange={(event) => { setSelectedDistrictId(event.target.value); setChampionForm((current) => ({ ...current, territoryId: '' })); }} required disabled={isAdmin && !selectedTcId}><option value="">Choose an assigned district</option>{districts.map((district) => <option key={district.id} value={district.id}>{district.name}</option>)}</select></label><label className="phone-form-wide">Sector<select className="input" value={championForm.territoryId} onChange={(event) => setChampionForm({ ...championForm, territoryId: event.target.value })} required disabled={!selectedDistrictId}><option value="">{selectedDistrictId ? 'Choose a sector in this district' : 'Choose a district first'}</option>{territories.map((territory) => <option key={territory.id} value={territory.id}>{territory.name}</option>)}</select></label></div><button className="btn btn-primary" disabled={working || (isAdmin && !selectedTcId) || !selectedDistrictId || !championForm.territoryId}><ShieldCheck size={16} />{working ? 'Saving…' : 'Save Champion assignment'}</button></form>
         <section className="surface-card phone-panel"><div className="phone-panel-heading"><div><span className="section-kicker">ASSIGNMENT DIRECTORY</span><h2>Champions</h2></div></div><div className="phone-champion-list">{champions.map((item) => <article key={item.id}><div className="phone-person-avatar">{item.champion.firstName?.[0]}{item.champion.lastName?.[0]}</div><div><strong>{personName(item.champion)}</strong><span>{item.champion.phoneNumber || item.champion.email} · {item.territory.name}</span><small>Managed by {personName(item.tc)} · {item.champion.isActive ? 'Account active' : 'Account inactive'}</small></div><StatusPill state={item.isActive ? 'available' : 'inactive'}>{item.isActive ? 'Assigned' : 'Ended'}</StatusPill>{item.isActive && (isAdmin || item.tcId === user?.id) && <button className="btn btn-secondary btn-sm" onClick={async () => { try { await api.post(`${ROOT}/champions/${item.id}/deactivate`, {}); addToast('Champion assignment ended.'); await refresh(); } catch (err) { addToast(err.response?.data?.error || 'Assignment could not be ended.', 'error'); } }}>End assignment</button>}</article>)}{!champions.length && <EmptyState title="No Champions assigned" message="Register a Champion to enable stock transfers to them." />}</div></section></section>}
 
-      {tab === 'audit' && isAdmin && <section className="surface-card phone-table-card"><div className="phone-panel-heading"><div><span className="section-kicker">ACCOUNTABILITY</span><h2>Phone distribution audit trail</h2><p>Latest 100 matching events, including receipts, transfers, status changes and model updates.</p></div><button className="btn btn-secondary" onClick={() => saveCsv('macye-macye-audit.csv', [['Date', 'Actor', 'Action', 'Resource', 'Record ID'], ...audit.map((item) => [item.createdAt, personName(item.actor), item.action, item.resourceType, item.resourceId])])}><Download size={15} />Export</button></div><div className="phone-audit-filters"><input className="input" type="search" placeholder="Search action, person or record ID" value={auditFilters.search} onChange={(event) => setAuditFilters({ ...auditFilters, search: event.target.value })} /><select className="input" value={auditFilters.action} onChange={(event) => setAuditFilters({ ...auditFilters, action: event.target.value })}><option value="">All actions</option>{['PHONE_STOCK_RECEIVED', 'PHONE_MODEL_CREATED', 'PHONE_MODEL_UPDATED', 'PHONE_CHAMPION_ASSIGNED', 'PHONE_CHAMPION_UNASSIGNED', 'PHONE_TRANSFER_REQUESTED', 'PHONE_TRANSFER_ACCEPTED', 'PHONE_TRANSFER_REJECTED', 'PHONE_TRANSFER_CANCELLED', 'PHONE_DISTRIBUTED_TO_AGENT', 'PHONE_SOLD_EXTERNALLY', 'PHONE_RETURNED', 'PHONE_DAMAGED', 'PHONE_LOST', 'PHONE_UNDER_INVESTIGATION', 'PHONE_AVAILABLE'].map((action) => <option key={action}>{action}</option>)}</select><label>From<input className="input" type="date" value={auditFilters.fromDate} onChange={(event) => setAuditFilters({ ...auditFilters, fromDate: event.target.value })} /></label><label>To<input className="input" type="date" value={auditFilters.toDate} onChange={(event) => setAuditFilters({ ...auditFilters, toDate: event.target.value })} /></label><button className="btn btn-secondary" onClick={() => setAuditQuery(auditFilters)}><RefreshCw size={15} />Apply</button></div><div className="table-scroll"><table className="data-table"><thead><tr><th>Date and time</th><th>Actor</th><th>Action</th><th>Record</th><th>Reference</th></tr></thead><tbody>{audit.map((item) => <tr key={item.id}><td>{fmtDateTime(item.createdAt)}</td><td>{personName(item.actor)}</td><td><StatusPill state="assigned">{item.action}</StatusPill></td><td>{item.resourceType}</td><td>{item.resourceId || '—'}</td></tr>)}{!audit.length && <tr><td colSpan="5"><EmptyState title="No audit entries" message="No events match these filters." /></td></tr>}</tbody></table></div></section>}
+      {tab === 'audit' && isAdmin && <section className="surface-card phone-table-card"><div className="phone-panel-heading"><div><span className="section-kicker">ACCOUNTABILITY</span><h2>Phone distribution audit trail</h2><p>Latest 100 matching events, including receipts, transfers, status changes and model updates.</p></div><button className="btn btn-secondary" onClick={() => saveCsv('macye-macye-audit.csv', [['Date', 'Actor', 'Action', 'Resource', 'Record ID'], ...audit.map((item) => [item.createdAt, personName(item.actor), item.action, item.resourceType, item.resourceId])])}><Download size={15} />Export</button></div><div className="phone-audit-filters"><input className="input" type="search" placeholder="Search action, person or record ID" value={auditFilters.search} onChange={(event) => setAuditFilters({ ...auditFilters, search: event.target.value })} /><select className="input" value={auditFilters.action} onChange={(event) => setAuditFilters({ ...auditFilters, action: event.target.value })}><option value="">All actions</option>{['PHONE_STOCK_RECEIVED', 'PHONE_MODEL_CREATED', 'PHONE_MODEL_UPDATED', 'PHONE_CHAMPION_ASSIGNED', 'PHONE_CHAMPION_UNASSIGNED', 'PHONE_TRANSFER_REQUESTED', 'PHONE_TRANSFER_ACCEPTED', 'PHONE_TRANSFER_REJECTED', 'PHONE_TRANSFER_CANCELLED', 'PHONE_TRANSFER_REVERSED', 'PHONE_DISTRIBUTED_TO_AGENT', 'PHONE_SOLD_EXTERNALLY', 'PHONE_RETURNED', 'PHONE_DAMAGED', 'PHONE_LOST', 'PHONE_UNDER_INVESTIGATION', 'PHONE_AVAILABLE'].map((action) => <option key={action}>{action}</option>)}</select><label>From<input className="input" type="date" value={auditFilters.fromDate} onChange={(event) => setAuditFilters({ ...auditFilters, fromDate: event.target.value })} /></label><label>To<input className="input" type="date" value={auditFilters.toDate} onChange={(event) => setAuditFilters({ ...auditFilters, toDate: event.target.value })} /></label><button className="btn btn-secondary" onClick={() => setAuditQuery(auditFilters)}><RefreshCw size={15} />Apply</button></div><div className="table-scroll"><table className="data-table"><thead><tr><th>Date and time</th><th>Actor</th><th>Action</th><th>Record</th><th>Reference</th></tr></thead><tbody>{audit.map((item) => <tr key={item.id}><td>{fmtDateTime(item.createdAt)}</td><td>{personName(item.actor)}</td><td><StatusPill state="assigned">{item.action}</StatusPill></td><td>{item.resourceType}</td><td>{item.resourceId || '—'}</td></tr>)}{!audit.length && <tr><td colSpan="5"><EmptyState title="No audit entries" message="No events match these filters." /></td></tr>}</tbody></table></div></section>}
     </>}
 
     {history && <div className="phone-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistory(null); }}><section className="phone-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><header><div><span className="section-kicker">PHONE LIFECYCLE</span><h2 id="history-title">{modelName(history.phone.model)}</h2><p>{history.phone.serialNumber || '—'} · IMEI {history.phone.imei || '—'} · Current status: {history.phone.status}</p></div><button className="btn btn-ghost btn-sm" onClick={() => setHistory(null)} aria-label="Close history"><X size={18} /></button></header><div className="phone-history-list">{history.movements.map((move) => <article key={move.id}><span className="phone-history-dot" /><div><strong>{move.action.replaceAll('_', ' ')}</strong><time>{fmtDateTime(move.createdAt)}</time><p>{move.fromUser ? `From ${personName(move.fromUser)}` : move.fromAgent ? `From ${move.fromAgent.name}` : ''}{move.toUser ? ` → ${personName(move.toUser)}` : move.toAgent ? ` → ${move.toAgent.name}` : ''}</p>{move.notes && <small>{move.notes}</small>}</div><StatusPill state={move.newStatus}>{move.newStatus}</StatusPill></article>)}{!history.movements.length && <p>No recorded movements for this phone.</p>}</div></section></div>}

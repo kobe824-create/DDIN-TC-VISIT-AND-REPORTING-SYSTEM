@@ -17,7 +17,7 @@ Every phone is a separate row with a model, receipt, IMEI 1, IMEI 2, status, cur
 
 Organization stock is `AVAILABLE`. A transfer to a TC or Phone Champion is `PENDING`: it reserves the selected phones, and only the recipient can accept or reject it. The sender can cancel it. Completion or rejection releases the reservation atomically, and an in-process Server-Sent Events channel prompts both users’ browsers to refresh. Agents do not sign in to this portal, so a TC/Champion’s submission to an Agent records a distributor-confirmed physical handoff immediately. The UI labels that action accordingly.
 
-The default Agent allocation cap is two current `ASSIGNED` phones and can be changed with `PHONE_AGENT_ALLOCATION_LIMIT`. The service locks the Agent row while checking and applying the transfer. Sold and returned phones no longer count: sold events clear the holder, and an administrator return clears it. A return is not silently made available; an administrator reviews and marks it available before it can be reissued.
+The default Agent allocation cap is three current `ASSIGNED` phones and can be changed with `PHONE_AGENT_ALLOCATION_LIMIT`. TC and Phone Champion accounts have no allocation cap. The service locks the Agent row while checking and applying the transfer. Sold and returned phones no longer count: sold events clear the holder, and an administrator return clears it. A return is not silently made available; an administrator reviews and marks it available before it can be reissued.
 
 Phone lifecycle statuses are `AVAILABLE`, `ASSIGNED`, `SOLD`, `RETURNED`, `DAMAGED`, `LOST`, and `UNDER_INVESTIGATION`. A pending transfer is a separate reservation state attached to the phone and is shown alongside its status. Transfer status is `PENDING`, `ACCEPTED`, `REJECTED`, `CANCELLED`, or `EXPIRED` (expiry is reserved for a future policy; transfers do not auto-expire today).
 
@@ -113,7 +113,7 @@ Compose variables:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `PHONE_AGENT_ALLOCATION_LIMIT` | Maximum current phones per Agent | `2` |
+| `PHONE_AGENT_ALLOCATION_LIMIT` | Maximum current phones per Agent | `3` |
 | `PHONE_SALES_WEBHOOK_SECRET` | HMAC secret for incoming sales events | unset (sales route returns `503`) |
 | `PHONE_STOCK_API_TOKEN` | Bearer token for outgoing Agent stock queries | unset (stock route returns `503`) |
 | `PHONE_IMAGE_DIR` | Phone model image storage directory | `/phone-images` in Compose |
