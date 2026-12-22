@@ -737,6 +737,8 @@ router.post('/transfers/:id/cancel', wrap(async (req, res) => {
 router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION'), wrap(async (req, res) => {
   const note = cleanText(req.body.note, 1000);
   if (!note) throw httpError(400, 'Add a reason before reversing this Agent handoff.');
+  const requestedPhoneIds = Array.isArray(req.body.phoneIds) ? [...new Set(req.body.phoneIds.map((id) => cleanText(id, 80)).filter(Boolean))] : [];
+  if (!requestedPhoneIds.length || requestedPhoneIds.length > 100) throw httpError(400, 'Select the phone or phones to return.');
   const transfer = await prisma.$transaction(async (tx) => {
     const before = await tx.phoneTransfer.findUnique({ where: { id: req.params.id }, include: { items: { include: { phone: true } } } });
     if (!before || before.status !== 'ACCEPTED' || !before.recipientAgentId || !before.senderUserId || !before.items.length) {
@@ -745,7 +747,9 @@ router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION
     if (req.user.role !== 'ADMIN' && before.requestedById !== req.user.id) {
       throw httpError(403, 'You can only reverse an Agent handoff that you initiated.');
     }
-    for (const item of before.items) {
+    const selectedItems = before.items.filter((item) => requestedPhoneIds.includes(item.phoneId));
+    if (selectedItems.length !== requestedPhoneIds.length) throw httpError(400, 'One or more selected phones are not part of this handoff.');
+    for (const item of selectedItems) {
       await tx.$queryRaw`SELECT "id" FROM "Phone" WHERE "id" = ${item.phoneId}::uuid FOR UPDATE`;
       const returned = await tx.phone.updateMany({
         where: {
@@ -770,12 +774,16 @@ router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION
         notes: note,
       } });
     }
-    const changed = await tx.phoneTransfer.updateMany({
-      where: { id: before.id, status: 'ACCEPTED', recipientAgentId: before.recipientAgentId },
-      data: { status: 'CANCELLED', reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: note },
-    });
-    if (changed.count !== 1) throw httpError(409, 'This handoff was already cancelled or changed.');
-    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_TRANSFER_REVERSED', resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status, recipientAgentId: before.recipientAgentId }, after: { status: 'CANCELLED', senderUserId: before.senderUserId, phoneIds: before.items.map((item) => item.phoneId) }, context: { note } });
+    const phonesReturnedToSender = await tx.phone.count({ where: { id: { in: before.items.map((item) => item.phoneId) }, holderUserId: before.senderUserId, holderAgentId: null, status: 'ASSIGNED' } });
+    const fullyReversed = phonesReturnedToSender === before.items.length;
+    if (fullyReversed) {
+      const changed = await tx.phoneTransfer.updateMany({
+        where: { id: before.id, status: 'ACCEPTED', recipientAgentId: before.recipientAgentId },
+        data: { status: 'CANCELLED', reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: note },
+      });
+      if (changed.count !== 1) throw httpError(409, 'This handoff was already cancelled or changed.');
+    }
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_TRANSFER_REVERSED', resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status, recipientAgentId: before.recipientAgentId }, after: { status: fullyReversed ? 'CANCELLED' : 'ACCEPTED', senderUserId: before.senderUserId, phoneIds: selectedItems.map((item) => item.phoneId) }, context: { note, fullyReversed } });
     return tx.phoneTransfer.findUnique({ where: { id: before.id }, include: { items: { include: { phone: { include: { model: true } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
   }, { maxWait: 10000, timeout: 30000 });
   publish(transfer.requestedById, 'transfer', { transferId: transfer.id, status: transfer.status });
