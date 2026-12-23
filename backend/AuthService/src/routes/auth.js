@@ -1,11 +1,13 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prisma');
 const { logAction } = require('../utils/auditLog');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { encryptPii } = require('../../../shared/pii');
+const { sendAccountSetupEmail } = require('../../../shared/onboarding-email');
 
 router.post('/login', async (req, res) => {
   const { username, password } = req.body;
@@ -18,7 +20,7 @@ router.post('/login', async (req, res) => {
       return res.status(503).json({ error: 'Sign-in is temporarily unavailable. Please contact an administrator.' });
     }
     const identifier = String(username || '').trim();
-    const user = await prisma.user.findFirst({ where: { OR: [{ username: identifier }, { email: identifier }] } });
+    const user = await prisma.user.findFirst({ where: { OR: [{ username: identifier }, { email: { equals: identifier, mode: 'insensitive' } }] } });
     
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid credentials' });
@@ -89,19 +91,33 @@ router.post('/login', async (req, res) => {
 });
 
 router.post('/register', authenticateToken, requireRole('ADMIN'), async (req, res) => {
-  const { username, password, email, role, firstName, lastName, phoneNumber, gender, educationLevel, nationalId } = req.body;
+  const { username, email, role, firstName, lastName, phoneNumber, gender, educationLevel, nationalId } = req.body;
   try {
-    const passwordHash = await bcrypt.hash(password, 10);
+    const temporaryPassword = crypto.randomBytes(18).toString('base64url');
+    const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const user = await prisma.user.create({
       data: {
         username, email, passwordHash, role, firstName, lastName, phoneNumber,
         gender: gender || null,
         educationLevel: educationLevel || null,
         nationalIdEncrypted: encryptPii(nationalId),
+        mustChangePassword: true,
+        passwordResetExpiresAt: expiresAt,
       }
     });
     await logAction(req.user.id, 'CREATE_USER', 'User', user.id, { username, role }, req);
-    res.status(201).json({ id: user.id, username: user.username, role: user.role });
+    const emailResult = await sendAccountSetupEmail({ to: user.email, firstName: user.firstName, username: user.username, temporaryPassword, expiresAt });
+    res.status(201).json({
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      emailSent: emailResult.sent,
+      emailIssue: emailResult.sent ? null : emailResult.reason,
+      temporaryPassword,
+      expiresAt: expiresAt.toISOString(),
+    });
   } catch (error) {
     res.status(400).json({ error: 'Registration failed, possibly duplicate username or email' });
   }

@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@prisma/client": "^5.10.0"
+    "@prisma/client": "^5.10.0",
+    "nodemailer": "^11.1.0"
   },
   "devDependencies": {
     "prisma": "^5.10.0"

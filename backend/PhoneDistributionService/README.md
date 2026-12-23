@@ -9,7 +9,7 @@ Macye Macye is a stock intake and distribution service inside the existing DDIN 
 - `PHONE_CHAMPION` is a separate role for this module. It can see its stock and Agents in its assigned territory, accept transfers, and hand phones to those Agents. It does not expose the legacy TC Daily Tool pages. The existing `CHAMPION` role is unchanged.
 - Agents remain final recipients and do not receive this service’s management UI or credentials.
 
-New Phone Champion accounts receive a random temporary password once, must change it at first sign-in, and the temporary credential expires after 24 hours. An existing account is reused only when the account already has the Phone Champion role and its email matches. Conflicting or ambiguous accounts are rejected for administrator review; this service does not create a duplicate or silently change an existing role.
+New Phone Champion accounts receive a unique temporary password by email with the system sign-in link. The password expires after 24 hours and must be changed at first sign-in. The creation screen also shows the password once, so an administrator can share it securely if email delivery is not configured or fails. An existing account is reused only when the account already has the Phone Champion role and its email matches; existing accounts keep their current password. Conflicting or ambiguous accounts are rejected for administrator review; this service does not create a duplicate or silently change an existing role.
 
 ## Stock and transfer rules
 
@@ -117,6 +117,8 @@ Compose variables:
 | `PHONE_SALES_WEBHOOK_SECRET` | HMAC secret for incoming sales events | unset (sales route returns `503`) |
 | `PHONE_STOCK_API_TOKEN` | Bearer token for outgoing Agent stock queries | unset (stock route returns `503`) |
 | `PHONE_IMAGE_DIR` | Phone model image storage directory | `/phone-images` in Compose |
+
+New account email uses `PUBLIC_APP_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`. Set `SMTP_SECURE=true` for implicit TLS SMTP (usually port 465); port 587 normally uses STARTTLS with `SMTP_SECURE=false`. Keep these credentials in the deployment `.env` or secret manager. The same mail settings are used by AuthService for individually created accounts and bulk TC imports.
 
 The root and backend Compose files include `phone-distribution-service`, a health check, gateway proxy/readiness, a persistent `phone-model-images` volume and the existing one-shot `db-migrate` dependency. Apply the new Prisma migration before the service starts. The service Dockerfile generates the Prisma client from the shared backend schema.
 

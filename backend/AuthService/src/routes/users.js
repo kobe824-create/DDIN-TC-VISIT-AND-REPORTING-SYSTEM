@@ -10,6 +10,7 @@ const { encryptPii } = require('../../../shared/pii');
 const { advisoryTransactionLock } = require('../../../shared/advisory-locks');
 const { parseTabularUpload } = require(path.join(__dirname, '..', '..', '..', 'shared', 'tabular'));
 const { canonicalDistrict, clean, findHeader, normalize, slug } = require(path.join(__dirname, '..', '..', '..', 'shared', 'import-normalization'));
+const { sendAccountSetupEmail } = require('../../../shared/onboarding-email');
 
 function parseTcRows(upload) {
   const sheet = parseTabularUpload(upload);
@@ -126,14 +127,10 @@ router.post('/bulk-import', authenticateToken, requireRole('ADMIN'), async (req,
   try {
     const analysis = await analyzeTcImport(req.body);
     if (!analysis.ready.length) return res.status(400).json({ error: 'No new valid TC rows are available to import.', summary: analysis.summary, errors: analysis.errors });
-    const sharedTemporaryPassword = process.env.TC_INITIAL_PASSWORD || '';
-    if (sharedTemporaryPassword.length < 8) {
-      return res.status(503).json({ error: 'The shared TC initial password is not configured. Ask the system administrator to set TC_INITIAL_PASSWORD.' });
-    }
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const credentials = analysis.ready.map((record) => ({
       ...record,
-      temporaryPassword: sharedTemporaryPassword,
+      temporaryPassword: crypto.randomBytes(18).toString('base64url'),
     }));
     const users = await Promise.all(credentials.map(async (record) => ({
       username: record.username,
@@ -160,8 +157,9 @@ router.post('/bulk-import', authenticateToken, requireRole('ADMIN'), async (req,
     }, { maxWait: 10000, timeout: 30000 });
 
     const createdUsernames = new Set(created.map((user) => user.username));
-    const credentialOutput = credentials.filter((record) => createdUsernames.has(record.username)).map((record) => ({
+    const createdCredentials = credentials.filter((record) => createdUsernames.has(record.username)).map((record) => ({
       name: record.name,
+      firstName: record.firstName,
       username: record.username,
       email: record.email,
       phoneNumber: record.phoneNumber,
@@ -169,14 +167,29 @@ router.post('/bulk-import', authenticateToken, requireRole('ADMIN'), async (req,
       temporaryPassword: record.temporaryPassword,
       expiresAt: expiresAt.toISOString(),
     }));
+    const emailResults = [];
+    for (let index = 0; index < createdCredentials.length; index += 5) {
+      const batch = createdCredentials.slice(index, index + 5);
+      emailResults.push(...await Promise.all(batch.map((record) => sendAccountSetupEmail({
+        to: record.email,
+        firstName: record.firstName,
+        username: record.username,
+        temporaryPassword: record.temporaryPassword,
+        expiresAt,
+      }))));
+    }
+    const emailSentCount = emailResults.filter((result) => result.sent).length;
+    const fallbackCredentials = createdCredentials.filter((_record, index) => !emailResults[index].sent);
     await logAction(req.user.id, 'BULK_IMPORT_TCS', 'User', null, {
       sourceFile: path.basename(String(req.body.fileName || 'TC spreadsheet')).slice(0, 160),
-      imported: credentialOutput.length,
+      imported: createdCredentials.length,
+      onboardingEmailsSent: emailSentCount,
+      onboardingEmailsNotSent: fallbackCredentials.length,
       heldRows: analysis.errors.length,
       rows: analysis.rowCount,
       temporaryCredentialExpiry: expiresAt.toISOString(),
     }, req);
-    res.status(201).json({ summary: { ...analysis.summary, imported: credentialOutput.length }, errors: analysis.errors, credentials: credentialOutput });
+    res.status(201).json({ summary: { ...analysis.summary, imported: createdCredentials.length, onboardingEmailsSent: emailSentCount, onboardingEmailsNotSent: fallbackCredentials.length }, errors: analysis.errors, credentials: fallbackCredentials });
   } catch (error) {
     console.error('Bulk TC import failed:', error.code || error.name);
     res.status(400).json({ error: error.message || 'Could not import TC accounts.' });

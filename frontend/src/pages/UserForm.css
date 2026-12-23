@@ -1,0 +1,11 @@
+.user-account-setup-note { margin: 0; color: #7d879b; font-size: 12px; line-height: 1.55; }
+.user-credential-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 18px; background: rgba(20, 27, 45, .48); }
+.user-credential-modal { width: min(100%, 520px); padding: 22px; border: 1px solid #dce2ed; border-radius: 14px; background: #fff; box-shadow: 0 18px 55px rgba(24, 34, 53, .2); }
+.user-credential-modal h2 { margin: 7px 0; color: #182235; font-size: 20px; }
+.user-credential-modal > p { margin: 0; color: #64748b; font-size: 13px; line-height: 1.5; }
+.user-credential-modal dl { display: grid; gap: 7px; margin: 16px 0 10px; }
+.user-credential-modal dl > div { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 10px; padding: 10px; border-radius: 7px; background: #f6f7fa; font-size: 12px; }
+.user-credential-modal dt { color: #64748b; font-weight: 600; }
+.user-credential-modal dd { margin: 0; overflow-wrap: anywhere; color: #493982; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; }
+.user-credential-modal > small { display: block; margin-bottom: 16px; color: #7d879b; font-size: 11px; line-height: 1.5; }
+@media (max-width: 520px) { .user-credential-modal dl > div { grid-template-columns: 1fr; gap: 4px; } }

@@ -7,6 +7,7 @@ const multer = require('multer');
 const prisma = require('../utils/prisma');
 const { authenticateToken, requirePhoneDistributionAccess, requireRole } = require('../middleware/auth');
 const { addClient, publish } = require('../utils/events');
+const { sendAccountSetupEmail } = require('../../../shared/onboarding-email');
 
 const router = express.Router();
 const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -463,6 +464,7 @@ router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
   if (existingAssignment) throw httpError(409, 'This Champion already has an active territory assignment. End that assignment before registering or assigning them again.');
 
   let temporaryPassword = null;
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   let champion = existingChampion;
   const assignment = await prisma.$transaction(async (tx) => {
     if (!champion) {
@@ -474,7 +476,7 @@ router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
         phoneNumber,
         passwordHash,
         mustChangePassword: true,
-        passwordResetExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        passwordResetExpiresAt: expiresAt,
         role: 'PHONE_CHAMPION',
         firstName,
         lastName,
@@ -484,7 +486,11 @@ router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
     await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_CHAMPION_ASSIGNED', resourceType: 'PhoneChampionAssignment', resourceId: createdAssignment.id, after: { tcId, championId: champion.id, territoryId }, context: { accountCreated: !existingChampion } });
     return createdAssignment;
   }, { maxWait: 10000, timeout: 30000 });
-  res.status(existingChampion ? 200 : 201).json({ champion, assignment, ...(temporaryPassword ? { temporaryPassword, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() } : {}) });
+  if (temporaryPassword) {
+    const emailResult = await sendAccountSetupEmail({ to: champion.email, firstName: champion.firstName, username: champion.username, temporaryPassword, expiresAt });
+    return res.status(201).json({ champion, assignment, accountCreated: true, emailSent: emailResult.sent, emailIssue: emailResult.sent ? null : emailResult.reason, temporaryPassword, expiresAt: expiresAt.toISOString() });
+  }
+  res.status(200).json({ champion, assignment, accountCreated: false, emailSent: false });
 }));
 
 router.post('/champions/:assignmentId/deactivate', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {

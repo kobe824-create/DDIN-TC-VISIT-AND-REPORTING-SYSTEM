@@ -4,7 +4,7 @@ This folder contains the API Gateway, Auth, Agents, Visits, Reports and Macye Ma
 
 ## Run the backend with Docker
 
-Copy `.env.example` to `.env`. Set `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET` and `PII_ENCRYPTION_KEY`; configure any optional external API credentials as needed. Keep `FRONTEND_URL` set to the exact browser origin or comma-separated origins allowed to call the API. The local defaults allow the frontend at `http://localhost:8080` and the Vite development server at `http://localhost:5173`.
+Copy `.env.example` to `.env`. Set `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET` and `PII_ENCRYPTION_KEY`; configure any optional external API credentials as needed. New user accounts and Phone Champions receive a sign-in link and unique temporary password by email. Set `PUBLIC_APP_URL` and the `SMTP_*` values from your email provider; if delivery fails, the create screen displays the temporary password for secure manual sharing. Keep `FRONTEND_URL` set to the exact browser origin or comma-separated origins allowed to call the API. The local defaults allow the frontend at `http://localhost:8080` and the Vite development server at `http://localhost:5173`.
 
 From this folder, run:
 

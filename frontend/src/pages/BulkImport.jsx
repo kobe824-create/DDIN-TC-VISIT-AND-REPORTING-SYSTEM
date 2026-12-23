@@ -119,7 +119,7 @@ export default function BulkImport() {
       ? (isTc
         ? `Register ${preview.summary.importable.toLocaleString()} agents and their venues in your assigned districts, and save ${preview.summary.agentPhoneNumbersToAdd || 0} agent phone numbers? Existing agents can only be enriched in your assigned districts.`
         : `Import ${preview.summary.importable.toLocaleString()} new agent rows with their venues and save ${preview.summary.agentPhoneNumbersToAdd || 0} agent phone numbers? Missing profile and personal details will be added to ${preview.summary.enrichable || 0} matching records. Agent phone numbers are available to TCs; IDs and next-of-kin details are encrypted in the database.`)
-      : `Create ${preview.summary.importable.toLocaleString()} TC accounts? Temporary passwords will be shown once and each account must change its password within 24 hours.`;
+      : `Create ${preview.summary.importable.toLocaleString()} TC accounts? Each person will receive an email with a unique temporary password and must change it within 24 hours.`;
     if (!window.confirm(confirmation)) return;
     setBusy(true);
     setError('');
@@ -162,11 +162,11 @@ export default function BulkImport() {
       <div className="bulk-import-guidance">
         <FileSpreadsheet size={18} />
         {kind === 'agents' ? <p>{isTc ? 'Import Agent Code, name, venue, province, district, existing sector and contact details for agents in your assigned districts. Rows outside your assignments, or with sectors that are not registered in those districts, will be held for review. National ID and next-of-kin details are not imported for TC accounts. GPS remains unverified until a TC captures it at the agent location.' : 'Import Agent Code, name, venue, territory and contact details. The March roster’s AGENT USERNAME values are used as agent phone numbers when they match a Rwanda mobile number; an explicit agent phone column takes priority. National ID and next-of-kin values are encrypted and visible only to admins. GPS remains unverified until a TC captures it at the agent location.'}</p>
-          : <p>Import TC name, phone, email and comma-separated districts. For incoming TCs whose contact details are pending, leave phone blank and use a reserved @ddin.test email; replace these placeholders from account management when confirmed. Import the agents workbook first so its district records exist. All new TC accounts receive the same configured temporary password, which expires after 24 hours and must be changed at first sign-in.</p>}
+          : <p>Import TC name, phone, email and comma-separated districts. For incoming TCs whose contact details are pending, leave phone blank and use a reserved @ddin.test email; replace these placeholders from account management when confirmed. Import the agents workbook first so its district records exist. Each new TC receives a unique temporary password by email, expires after 24 hours, and must be changed at first sign-in.</p>}
       </div>
       {file && <p className="bulk-import-file"><strong>Selected:</strong> {file.name} <span>({(file.size / 1024).toFixed(0)} KB)</span></p>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
-      {result && <div className="alert alert-success" role="status"><Check size={16} />Imported {result.imported.toLocaleString()} {kind === 'agents' ? 'agents' : 'TC accounts'}{kind === 'agents' && result.agentPhoneNumbersToAdd ? ` and saved ${result.agentPhoneNumbersToAdd.toLocaleString()} agent phone numbers` : ''}{kind === 'agents' && result.enriched ? `; added missing details to ${result.enriched.toLocaleString()} existing agents` : ''}.</div>}
+      {result && <div className="alert alert-success" role="status"><Check size={16} />Imported {result.imported.toLocaleString()} {kind === 'agents' ? 'agents' : 'TC accounts'}{kind === 'agents' && result.agentPhoneNumbersToAdd ? ` and saved ${result.agentPhoneNumbersToAdd.toLocaleString()} agent phone numbers` : ''}{kind === 'agents' && result.enriched ? `; added missing details to ${result.enriched.toLocaleString()} existing agents` : ''}{kind === 'tcs' ? `; sent ${result.onboardingEmailsSent || 0} setup emails${result.onboardingEmailsNotSent ? `, ${result.onboardingEmailsNotSent} need manual password sharing` : ''}` : ''}.</div>}
 
       <div className="form-submit-row bulk-import-actions">
         <button type="button" className="btn btn-secondary" onClick={previewImport} disabled={!file || !encodedFile || busy}><FileSpreadsheet size={16} />{busy && !result ? 'Working…' : 'Validate file'}</button>
@@ -195,7 +195,7 @@ export default function BulkImport() {
 
     {credentials.length > 0 && <section className="surface-card bulk-import-summary credential-output">
       <div className="surface-heading"><div><span className="section-kicker">ONE-TIME CREDENTIALS</span><h2>Save these passwords now</h2></div><KeyRound size={18} /></div>
-      <p>The shared temporary password is returned only during this import. Each TC must change it at first sign-in, within 24 hours. If you close this page, reset an account from Users & roles.</p>
+      <p>These temporary passwords could not be emailed. Share them securely with the matching users. They expire after 24 hours and must be changed at first sign-in.</p>
       <button className="btn btn-primary" type="button" onClick={exportCredentials}><Download size={16} />Download credentials CSV</button>
       <div className="table-scroll"><table className="data-table"><thead><tr><th>Name</th><th>Username</th><th>Districts</th><th>Temporary password</th></tr></thead><tbody>{credentials.map((item) => <tr key={item.username}><td>{item.name}</td><td>{item.username}</td><td>{item.districts.join(', ')}</td><td><code>{item.temporaryPassword}</code></td></tr>)}</tbody></table></div>
     </section>}

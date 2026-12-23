@@ -5,8 +5,9 @@ import api from '../api';
 import PageHeader from '../components/PageHeader';
 import FormField from '../components/FormField';
 import { LoadingState } from '../components';
+import './UserForm.css';
 
-const initial = { username: '', email: '', password: '', firstName: '', lastName: '', phoneNumber: '', role: 'TC', isActive: true, territoryIds: [] };
+const initial = { username: '', email: '', firstName: '', lastName: '', phoneNumber: '', role: 'TC', isActive: true, territoryIds: [] };
 
 export default function UserForm() {
   const { id } = useParams();
@@ -17,6 +18,7 @@ export default function UserForm() {
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [issuedCredential, setIssuedCredential] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -30,7 +32,6 @@ export default function UserForm() {
       if (userResponse.data) setForm({
         ...initial,
         ...userResponse.data,
-        password: '',
         territoryIds: userResponse.data.role === 'TC' ? (assignmentResponse.data || []).map((assignment) => assignment.territoryId) : [],
       });
     }).catch((err) => { if (active) setError(err.response?.data?.error || 'Could not load user data.'); }).finally(() => { if (active) setLoading(false); });
@@ -50,12 +51,14 @@ export default function UserForm() {
       if (isEdit) {
         await api.put(`/api/v1/users/${id}`, { ...payload, isActive: form.isActive, territoryIds: form.role === 'TC' ? form.territoryIds : [] });
       } else {
-        if (form.password.length < 8) throw new Error('Use a password with at least 8 characters.');
         if (form.role === 'TC' && !form.territoryIds.length) throw new Error('Assign at least one district to this coordinator.');
-        const { data } = await api.post('/api/v1/auth/register', { ...payload, password: form.password });
+        const { data } = await api.post('/api/v1/auth/register', payload);
+        setIssuedCredential({ ...data, expiresAt: data.expiresAt, emailSent: data.emailSent });
         if (form.role === 'TC') {
           for (const territoryId of form.territoryIds) await api.post('/api/v1/territories/assignments', { tcId: data.id, territoryId });
         }
+        setSaving(false);
+        return;
       }
       navigate('/users');
     } catch (err) { setError(err.response?.data?.error || err.message || 'Could not save this user.'); }
@@ -77,11 +80,12 @@ export default function UserForm() {
         <FormField.Input type="email" label="Email" value={form.email} onChange={(event) => change('email', event.target.value)} required />
         <FormField.Input type="tel" label="Phone number" value={form.phoneNumber || ''} onChange={(event) => change('phoneNumber', event.target.value)} />
         <FormField.Select label="Role" value={form.role} onChange={(event) => changeRole(event.target.value)} options={['ADMIN', 'MANAGER', 'TC', 'CHAMPION', 'AGENT'].map((role) => ({ value: role, label: role === 'TC' ? 'Territory Coordinator' : role[0] + role.slice(1).toLowerCase() }))} />
-        {!isEdit && <FormField.Input type="password" label="Temporary password" value={form.password} onChange={(event) => change('password', event.target.value)} required minLength={8} hint="At least 8 characters. Share this through your approved account setup process." />}
+        {!isEdit && <p className="form-span-two user-account-setup-note">A one time password will be generated and emailed to this user. It expires after 24 hours, and they must choose a private password at first sign in.</p>}
         {isEdit && <FormField.Select label="Account status" value={form.isActive ? 'true' : 'false'} onChange={(event) => change('isActive', event.target.value === 'true')} options={[{ value: 'true', label: 'Active' }, { value: 'false', label: 'Inactive' }]} />}
       </div>
       {form.role === 'TC' && <div className="user-assignment-panel"><div className="user-assignment-heading"><div><strong>District access</strong><small>Select the districts this coordinator is responsible for. Removing a district ends the assignment but keeps its history.</small></div><div className="user-assignment-actions"><button type="button" className="btn btn-secondary" onClick={selectAllDistricts}>Select all</button><button type="button" className="btn btn-secondary" onClick={clearDistricts}>Clear</button></div></div><div className="territory-choice-grid">{districts.map((district) => <label key={district.id}><input type="checkbox" checked={form.territoryIds.includes(district.id)} onChange={() => toggleTerritory(district.id)} /><span>{district.name}</span><small>{district.code}</small></label>)}</div><small className="user-assignment-count">{form.territoryIds.length} {form.territoryIds.length === 1 ? 'district' : 'districts'} selected</small></div>}
       <div className="form-submit-row"><button type="button" className="btn btn-secondary" onClick={() => navigate('/users')}>Cancel</button><button type="submit" className="btn btn-primary" disabled={saving}><Save size={15} />{saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create account'}</button></div>
     </form>
+    {issuedCredential && <div className="user-credential-backdrop"><section className="user-credential-modal" role="dialog" aria-modal="true" aria-labelledby="account-credential-title"><span className="section-kicker">ACCOUNT SETUP</span><h2 id="account-credential-title">Account created</h2><p>{issuedCredential.emailSent ? `Setup details were emailed to ${issuedCredential.email}.` : `The setup email could not be delivered to ${issuedCredential.email}; share this temporary password securely.`}</p><dl><div><dt>Username</dt><dd>{issuedCredential.username}</dd></div><div><dt>Email</dt><dd>{issuedCredential.email}</dd></div><div><dt>Temporary password</dt><dd>{issuedCredential.temporaryPassword}</dd></div></dl><small>Expires {new Date(issuedCredential.expiresAt).toLocaleString()}. The user must change it at first sign-in.</small><button className="btn btn-primary" onClick={() => { navigator.clipboard?.writeText(`Username: ${issuedCredential.username}\nTemporary password: ${issuedCredential.temporaryPassword}`).catch(() => {}); navigate('/users'); }}>I have saved it</button></section></div>}
   </div>;
 }
