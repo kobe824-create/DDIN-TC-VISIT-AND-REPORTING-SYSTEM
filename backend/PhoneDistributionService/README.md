@@ -17,7 +17,7 @@ Every phone is a separate row with a model, receipt, IMEI 1, IMEI 2, status, cur
 
 Organization stock is `AVAILABLE`. A transfer to a TC or Phone Champion is `PENDING`: it reserves the selected phones, and only the recipient can accept or reject it. The sender can cancel it. Completion or rejection releases the reservation atomically, and an in-process Server-Sent Events channel prompts both users’ browsers to refresh. Agents do not sign in to this portal, so a TC/Champion’s submission to an Agent records a distributor-confirmed physical handoff immediately. The UI labels that action accordingly.
 
-The default Agent allocation cap is three current `ASSIGNED` phones and can be changed with `PHONE_AGENT_ALLOCATION_LIMIT`. TC and Phone Champion accounts have no allocation cap. The service locks the Agent row while checking and applying the transfer. Sold and returned phones no longer count: sold events clear the holder, and an administrator return clears it. A return is not silently made available; an administrator reviews and marks it available before it can be reissued.
+The default Moola Plus Agent allocation cap is three current `ASSIGNED` phones and can be changed with `PHONE_AGENT_ALLOCATION_LIMIT`. Only Agents returned by the authorized Moola Plus roster can receive phone stock; Irembo Agents cannot be selected for new phone handoffs. TC and Phone Champion accounts have no allocation cap. The service locks the Moola Plus agent row while checking and applying the transfer. Sold and returned phones no longer count: sold events clear the holder, and an administrator return clears it. A return is not silently made available; an administrator reviews and marks it available before it can be reissued.
 
 Phone lifecycle statuses are `AVAILABLE`, `ASSIGNED`, `SOLD`, `RETURNED`, `DAMAGED`, `LOST`, and `UNDER_INVESTIGATION`. A pending transfer is a separate reservation state attached to the phone and is shown alongside its status. Transfer status is `PENDING`, `ACCEPTED`, `REJECTED`, `CANCELLED`, or `EXPIRED` (expiry is reserved for a future policy; transfers do not auto-expire today).
 
@@ -31,6 +31,7 @@ The API Gateway exposes the service under `/api/v1/phone-distribution`; browser 
 | `GET /inventory` | Paginated inventory; supports `search`, `status`, `modelId`, `fromDate`, `toDate`, `holderRole`, `holderUserId`, `agentId`, and `transferStatus` | Admin, TC, Phone Champion |
 | `GET /inventory/:id/history` | Full phone receipt and movement history | Scoped inventory access |
 | `GET /models` | Phone models | Admin, TC, Phone Champion |
+| `GET /agents` | Paginated, territory-scoped eligible Moola Plus roster with phone allocation counts | Admin, TC, Phone Champion |
 | `POST /models`, `PATCH /models/:id` | Create/edit/deactivate a model | Admin |
 | `POST /models/:id/image` | Upload an optional JPG, PNG or WebP image (5 MB maximum) | Admin |
 | `POST /receipts` | Register a supplier receipt and 1–500 phones with both valid 15-digit IMEIs | Admin |
@@ -40,6 +41,7 @@ The API Gateway exposes the service under `/api/v1/phone-distribution`; browser 
 | `GET /champions`, `POST /champions` | View or register/manage Phone Champion assignments | Admin, TC (own scope) |
 | `POST /champions/:assignmentId/deactivate` | End an assignment after stock and pending transfers are cleared | Admin, supervising TC |
 | `GET /audit` | Searchable, date/action-filtered audit history | Admin |
+| `GET /sale-notifications` | Search incoming sale notifications by status, IMEI, sale, notification or agent | Admin |
 | `GET /events` | Server-Sent Events for transfer changes | Admin, TC, Phone Champion |
 
 Stock receipt example:
@@ -67,7 +69,7 @@ Transfer example:
 }
 ```
 
-Use `recipientAgentId` instead of `recipientUserId` for an Agent handoff. Exactly one recipient is required. The backend verifies the current holder, allowed territory, active recipient, transfer state, and Agent cap; frontend validation is not authoritative.
+Use `recipientMoolaAgentId` instead of `recipientUserId` for a Moola Plus Agent handoff. Exactly one recipient is required. The backend checks the agent against the current scoped DDIN Moola Plus roster, verifies the current phone holder and transfer state, and enforces the Moola Plus Agent cap; frontend validation is not authoritative.
 
 ## Provisional partner sales API contract (v1)
 
@@ -75,7 +77,7 @@ The partner’s final sales API document was not part of this feature request. T
 
 ### Incoming sale event
 
-`POST /api/v1/phone-distribution/integrations/v1/sales` accepts JSON with a timestamped HMAC signature. The service rejects missing configuration, invalid signatures, timestamps older than five minutes, unknown identifiers, a seller that does not currently hold the phone, and a phone that is not currently assigned. `eventId` is unique and idempotent: the same event for the same phone returns a successful `duplicate: true` response; reusing it for another phone returns `409`.
+`POST /api/v1/phone-distribution/integrations/v1/sales` accepts JSON with a timestamped HMAC signature. The service rejects missing configuration, invalid signatures, timestamps older than five minutes, unknown identifiers, a seller that does not currently hold the phone, and a phone that is not currently assigned. Agent sellers must be the phone’s current Moola Plus holder. `eventId` is unique and idempotent: the same event for the same phone returns a successful `duplicate: true` response; reusing it for another phone returns `409`.
 
 Headers:
 
@@ -99,7 +101,34 @@ Signature input is the exact string `<timestamp-header>.<raw-request-body>`, sig
 }
 ```
 
-`model` is optional; when provided, it must match the registered model. Set `seller.type` to `USER` for a TC or Phone Champion and use that account’s UUID, or `AGENT` and use the Agent UUID. On acceptance the service changes status to `SOLD`, clears the current holder, and stores the sale reference, sale timestamp, external event id, audit entry and movement record atomically.
+`model` is optional; when provided, it must match the registered model. Set `seller.type` to `USER` for a TC or Phone Champion and use that account’s UUID, or `AGENT` and use the Moola Plus roster agent id. On acceptance the service changes status to `SOLD`, clears the current holder, and stores the sale reference, sale timestamp, external event id, audit entry and movement record atomically.
+
+### DDIN sale notification payload
+
+`POST /api/v1/phone-distribution/integrations/v1/sale-notifications` accepts the partner’s notification shape below using the same timestamped HMAC headers and `PHONE_SALES_WEBHOOK_SECRET` as `/sales`. The signature is calculated over `<timestamp-header>.<exact-raw-request-body>` with HMAC-SHA256. `notificationId` and `attempt` are stored for every delivery attempt; `(notificationId, attempt)` is idempotent. The sale ID is also used as the sale-event idempotency key, so retries cannot mark a phone sold twice.
+
+```json
+{
+  "notificationId": 2,
+  "attempt": 1,
+  "agent": { "id": 4, "name": "Test Agent", "username": "test.agent" },
+  "customer": { "firstName": "TEST", "lastName": "CUSTOMER", "msisdn": "250780000001" },
+  "sale": {
+    "id": 1,
+    "onboardDate": "2026-12-03T08:15:30.250Z",
+    "deviceName": "Rimo Plus",
+    "imei": "860000000000001",
+    "loanTitle": "ISL5-9Months",
+    "downPayment": 24900,
+    "loanAmount": 303750,
+    "storeName": "Test Store",
+    "storeAddress": "Kigali",
+    "repName": "Test Agent"
+  }
+}
+```
+
+The service stores each valid request in `PhoneSaleNotification`, including the customer and loan fields. It verifies that `sale.imei` belongs to an assigned phone held by the exact Moola Plus `agent.id`, and checks the reported username against the roster identity. On success it atomically records a `PhoneSaleEvent`, writes the phone movement and audit entry, changes status to `SOLD`, and clears every holder field. Unknown phones, mismatched agents, and conflicting sale IDs are stored with `REJECTED` status and an error message so the sender can correct or retry them. A successful first delivery returns `201` with `status: "PROCESSED"`; a completed repeat returns `200` with `duplicate: true`.
 
 ### Outgoing Agent stock query
 

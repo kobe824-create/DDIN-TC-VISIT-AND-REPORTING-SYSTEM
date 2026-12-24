@@ -150,6 +150,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
       JWT_SECRET: ${JWT_SECRET}
+      REPORTS_SERVICE_URL: http://reports-service:3004
       PHONE_AGENT_ALLOCATION_LIMIT: ${PHONE_AGENT_ALLOCATION_LIMIT:-3}
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://visit.moolacore.com}
       SMTP_HOST: ${SMTP_HOST:-}

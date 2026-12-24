@@ -113,6 +113,13 @@ enum PhoneTransferStatus {
   EXPIRED
 }
 
+enum PhoneSaleNotificationStatus {
+  RECEIVED
+  PROCESSED
+  DUPLICATE
+  REJECTED
+}
+
 model User {
   id                                 String                    @id @default(uuid()) @db.Uuid
   username                           String                    @unique
@@ -644,6 +651,30 @@ model PhoneModel {
   @@index([isActive, brand, name])
 }
 
+// Moola Plus agents live in the DDIN roster service rather than the local
+// Irembo Agent table. Keep the roster identity used by phone stock here.
+model PhoneMoolaAgent {
+  externalAgentId   String           @id @db.VarChar(180)
+  name              String           @db.VarChar(200)
+  loginName         String           @db.VarChar(180)
+  phoneNumber       String?          @db.VarChar(60)
+  province          String?          @db.VarChar(120)
+  district          String?          @db.VarChar(120)
+  sector            String?          @db.VarChar(120)
+  isOnHold          Boolean          @default(false)
+  rosterUpdatedAt   DateTime         @default(now())
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  phonesHeld        Phone[]          @relation("PhoneMoolaAgentHolder")
+  transfersReceived PhoneTransfer[]  @relation("PhoneTransferMoolaAgentRecipient")
+  movementsFrom     PhoneMovement[]  @relation("PhoneMovementFromMoolaAgent")
+  movementsTo       PhoneMovement[]  @relation("PhoneMovementToMoolaAgent")
+  salesAsAgent      PhoneSaleEvent[] @relation("PhoneSaleMoolaAgentSeller")
+
+  @@index([district, sector])
+  @@index([loginName])
+}
+
 model PhoneReceipt {
   id           String   @id @default(uuid()) @db.Uuid
   supplier     String   @db.VarChar(180)
@@ -660,59 +691,66 @@ model PhoneReceipt {
 }
 
 model Phone {
-  id                String              @id @default(uuid()) @db.Uuid
-  modelId           String              @db.Uuid
-  model             PhoneModel          @relation(fields: [modelId], references: [id], onDelete: Restrict)
-  receiptId         String              @db.Uuid
-  receipt           PhoneReceipt        @relation(fields: [receiptId], references: [id], onDelete: Restrict)
-  serialNumber      String?             @unique @db.VarChar(120)
-  imei              String?             @unique @db.VarChar(30)
-  imei2             String?             @unique @db.VarChar(30)
-  status            PhoneStockStatus    @default(AVAILABLE)
-  holderUserId      String?             @db.Uuid
-  holderUser        User?               @relation("PhoneUserHolder", fields: [holderUserId], references: [id], onDelete: Restrict)
-  holderAgentId     String?             @db.Uuid
-  holderAgent       Agent?              @relation("PhoneAgentHolder", fields: [holderAgentId], references: [id], onDelete: Restrict)
-  pendingTransferId String?             @db.Uuid
-  pendingTransfer   PhoneTransfer?      @relation("PhoneTransferReservation", fields: [pendingTransferId], references: [id], onDelete: SetNull)
-  notes             String?             @db.VarChar(1000)
-  receivedAt        DateTime            @default(now())
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-  transferItems     PhoneTransferItem[]
-  movements         PhoneMovement[]
-  saleEvents        PhoneSaleEvent[]
+  id                 String                  @id @default(uuid()) @db.Uuid
+  modelId            String                  @db.Uuid
+  model              PhoneModel              @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  receiptId          String                  @db.Uuid
+  receipt            PhoneReceipt            @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  serialNumber       String?                 @unique @db.VarChar(120)
+  imei               String?                 @unique @db.VarChar(30)
+  imei2              String?                 @unique @db.VarChar(30)
+  status             PhoneStockStatus        @default(AVAILABLE)
+  holderUserId       String?                 @db.Uuid
+  holderUser         User?                   @relation("PhoneUserHolder", fields: [holderUserId], references: [id], onDelete: Restrict)
+  holderAgentId      String?                 @db.Uuid
+  holderAgent        Agent?                  @relation("PhoneAgentHolder", fields: [holderAgentId], references: [id], onDelete: Restrict)
+  holderMoolaAgentId String?
+  holderMoolaAgent   PhoneMoolaAgent?        @relation("PhoneMoolaAgentHolder", fields: [holderMoolaAgentId], references: [externalAgentId], onDelete: Restrict)
+  pendingTransferId  String?                 @db.Uuid
+  pendingTransfer    PhoneTransfer?          @relation("PhoneTransferReservation", fields: [pendingTransferId], references: [id], onDelete: SetNull)
+  notes              String?                 @db.VarChar(1000)
+  receivedAt         DateTime                @default(now())
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  transferItems      PhoneTransferItem[]
+  movements          PhoneMovement[]
+  saleEvents         PhoneSaleEvent[]
+  saleNotifications  PhoneSaleNotification[]
 
   @@index([modelId, status])
   @@index([holderUserId, status])
   @@index([holderAgentId, status])
+  @@index([holderMoolaAgentId, status])
   @@index([pendingTransferId])
   @@index([receivedAt])
 }
 
 model PhoneTransfer {
-  id               String              @id @default(uuid()) @db.Uuid
-  status           PhoneTransferStatus @default(PENDING)
-  senderUserId     String?             @db.Uuid
-  senderUser       User?               @relation("PhoneTransferSender", fields: [senderUserId], references: [id], onDelete: Restrict)
-  recipientUserId  String?             @db.Uuid
-  recipientUser    User?               @relation("PhoneTransferUserRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict)
-  recipientAgentId String?             @db.Uuid
-  recipientAgent   Agent?              @relation("PhoneTransferAgentRecipient", fields: [recipientAgentId], references: [id], onDelete: Restrict)
-  requestedById    String              @db.Uuid
-  requestedBy      User                @relation("PhoneTransferRequester", fields: [requestedById], references: [id], onDelete: Restrict)
-  reviewedById     String?             @db.Uuid
-  reviewedBy       User?               @relation("PhoneTransferReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
-  reason           String?             @db.VarChar(1000)
-  requestedAt      DateTime            @default(now())
-  reviewedAt       DateTime?
-  reviewNote       String?             @db.VarChar(1000)
-  items            PhoneTransferItem[]
-  pendingPhones    Phone[]             @relation("PhoneTransferReservation")
-  movements        PhoneMovement[]
+  id                    String              @id @default(uuid()) @db.Uuid
+  status                PhoneTransferStatus @default(PENDING)
+  senderUserId          String?             @db.Uuid
+  senderUser            User?               @relation("PhoneTransferSender", fields: [senderUserId], references: [id], onDelete: Restrict)
+  recipientUserId       String?             @db.Uuid
+  recipientUser         User?               @relation("PhoneTransferUserRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict)
+  recipientAgentId      String?             @db.Uuid
+  recipientAgent        Agent?              @relation("PhoneTransferAgentRecipient", fields: [recipientAgentId], references: [id], onDelete: Restrict)
+  recipientMoolaAgentId String?
+  recipientMoolaAgent   PhoneMoolaAgent?    @relation("PhoneTransferMoolaAgentRecipient", fields: [recipientMoolaAgentId], references: [externalAgentId], onDelete: Restrict)
+  requestedById         String              @db.Uuid
+  requestedBy           User                @relation("PhoneTransferRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  reviewedById          String?             @db.Uuid
+  reviewedBy            User?               @relation("PhoneTransferReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reason                String?             @db.VarChar(1000)
+  requestedAt           DateTime            @default(now())
+  reviewedAt            DateTime?
+  reviewNote            String?             @db.VarChar(1000)
+  items                 PhoneTransferItem[]
+  pendingPhones         Phone[]             @relation("PhoneTransferReservation")
+  movements             PhoneMovement[]
 
   @@index([status, requestedAt])
   @@index([recipientUserId, status, requestedAt])
+  @@index([recipientMoolaAgentId, status, requestedAt])
   @@index([requestedById, requestedAt])
 }
 
@@ -729,47 +767,88 @@ model PhoneTransferItem {
 }
 
 model PhoneMovement {
-  id             String           @id @default(uuid()) @db.Uuid
-  phoneId        String           @db.Uuid
-  phone          Phone            @relation(fields: [phoneId], references: [id], onDelete: Restrict)
-  action         String           @db.VarChar(60)
-  fromUserId     String?          @db.Uuid
-  fromUser       User?            @relation("PhoneMovementFromUser", fields: [fromUserId], references: [id], onDelete: Restrict)
-  fromAgentId    String?          @db.Uuid
-  fromAgent      Agent?           @relation("PhoneMovementFromAgent", fields: [fromAgentId], references: [id], onDelete: Restrict)
-  toUserId       String?          @db.Uuid
-  toUser         User?            @relation("PhoneMovementToUser", fields: [toUserId], references: [id], onDelete: Restrict)
-  toAgentId      String?          @db.Uuid
-  toAgent        Agent?           @relation("PhoneMovementToAgent", fields: [toAgentId], references: [id], onDelete: Restrict)
-  transferId     String?          @db.Uuid
-  transfer       PhoneTransfer?   @relation(fields: [transferId], references: [id], onDelete: Restrict)
-  actorId        String?          @db.Uuid
-  actor          User?            @relation("PhoneMovementActor", fields: [actorId], references: [id], onDelete: Restrict)
-  previousStatus PhoneStockStatus
-  newStatus      PhoneStockStatus
-  notes          String?          @db.VarChar(1000)
-  createdAt      DateTime         @default(now())
+  id               String           @id @default(uuid()) @db.Uuid
+  phoneId          String           @db.Uuid
+  phone            Phone            @relation(fields: [phoneId], references: [id], onDelete: Restrict)
+  action           String           @db.VarChar(60)
+  fromUserId       String?          @db.Uuid
+  fromUser         User?            @relation("PhoneMovementFromUser", fields: [fromUserId], references: [id], onDelete: Restrict)
+  fromAgentId      String?          @db.Uuid
+  fromAgent        Agent?           @relation("PhoneMovementFromAgent", fields: [fromAgentId], references: [id], onDelete: Restrict)
+  fromMoolaAgentId String?
+  fromMoolaAgent   PhoneMoolaAgent? @relation("PhoneMovementFromMoolaAgent", fields: [fromMoolaAgentId], references: [externalAgentId], onDelete: Restrict)
+  toUserId         String?          @db.Uuid
+  toUser           User?            @relation("PhoneMovementToUser", fields: [toUserId], references: [id], onDelete: Restrict)
+  toAgentId        String?          @db.Uuid
+  toAgent          Agent?           @relation("PhoneMovementToAgent", fields: [toAgentId], references: [id], onDelete: Restrict)
+  toMoolaAgentId   String?
+  toMoolaAgent     PhoneMoolaAgent? @relation("PhoneMovementToMoolaAgent", fields: [toMoolaAgentId], references: [externalAgentId], onDelete: Restrict)
+  transferId       String?          @db.Uuid
+  transfer         PhoneTransfer?   @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  actorId          String?          @db.Uuid
+  actor            User?            @relation("PhoneMovementActor", fields: [actorId], references: [id], onDelete: Restrict)
+  previousStatus   PhoneStockStatus
+  newStatus        PhoneStockStatus
+  notes            String?          @db.VarChar(1000)
+  createdAt        DateTime         @default(now())
 
   @@index([phoneId, createdAt])
   @@index([actorId, createdAt])
 }
 
 model PhoneSaleEvent {
-  id              String   @id @default(uuid()) @db.Uuid
-  externalEventId String   @unique @db.VarChar(180)
-  phoneId         String   @db.Uuid
-  phone           Phone    @relation(fields: [phoneId], references: [id], onDelete: Restrict)
-  sellerUserId    String?  @db.Uuid
-  sellerUser      User?    @relation("PhoneSaleUserSeller", fields: [sellerUserId], references: [id], onDelete: Restrict)
-  sellerAgentId   String?  @db.Uuid
-  sellerAgent     Agent?   @relation("PhoneSaleAgentSeller", fields: [sellerAgentId], references: [id], onDelete: Restrict)
-  saleReference   String?  @db.VarChar(180)
-  soldAt          DateTime
-  receivedAt      DateTime @default(now())
-  rawPayload      Json?
+  id                 String           @id @default(uuid()) @db.Uuid
+  externalEventId    String           @unique @db.VarChar(180)
+  phoneId            String           @db.Uuid
+  phone              Phone            @relation(fields: [phoneId], references: [id], onDelete: Restrict)
+  sellerUserId       String?          @db.Uuid
+  sellerUser         User?            @relation("PhoneSaleUserSeller", fields: [sellerUserId], references: [id], onDelete: Restrict)
+  sellerAgentId      String?          @db.Uuid
+  sellerAgent        Agent?           @relation("PhoneSaleAgentSeller", fields: [sellerAgentId], references: [id], onDelete: Restrict)
+  sellerMoolaAgentId String?
+  sellerMoolaAgent   PhoneMoolaAgent? @relation("PhoneSaleMoolaAgentSeller", fields: [sellerMoolaAgentId], references: [externalAgentId], onDelete: Restrict)
+  saleReference      String?          @db.VarChar(180)
+  soldAt             DateTime
+  receivedAt         DateTime         @default(now())
+  rawPayload         Json?
 
   @@index([phoneId, soldAt])
   @@index([soldAt])
+}
+
+model PhoneSaleNotification {
+  id                String                      @id @default(uuid()) @db.Uuid
+  notificationId    String                      @db.VarChar(180)
+  attempt           Int
+  agentId           String                      @db.VarChar(180)
+  agentName         String                      @db.VarChar(200)
+  agentUsername     String                      @db.VarChar(180)
+  customerFirstName String                      @db.VarChar(160)
+  customerLastName  String                      @db.VarChar(160)
+  customerMsisdn    String                      @db.VarChar(60)
+  saleId            String                      @db.VarChar(180)
+  onboardDate       DateTime
+  deviceName        String                      @db.VarChar(180)
+  imei              String                      @db.VarChar(30)
+  loanTitle         String                      @db.VarChar(180)
+  downPayment       Decimal                     @db.Decimal(14, 2)
+  loanAmount        Decimal                     @db.Decimal(14, 2)
+  storeName         String                      @db.VarChar(180)
+  storeAddress      String                      @db.VarChar(500)
+  repName           String                      @db.VarChar(200)
+  status            PhoneSaleNotificationStatus @default(RECEIVED)
+  phoneId           String?                     @db.Uuid
+  phone             Phone?                      @relation(fields: [phoneId], references: [id], onDelete: Restrict)
+  errorMessage      String?                     @db.VarChar(1000)
+  rawPayload        Json
+  receivedAt        DateTime                    @default(now())
+  processedAt       DateTime?
+
+  @@unique([notificationId, attempt])
+  @@index([saleId])
+  @@index([agentId, receivedAt])
+  @@index([imei, receivedAt])
+  @@index([status, receivedAt])
 }
 
 model PhoneAuditEvent {

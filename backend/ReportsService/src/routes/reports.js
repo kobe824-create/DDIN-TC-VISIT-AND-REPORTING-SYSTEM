@@ -1491,6 +1491,67 @@ router.get('/moola-plus/agents', authenticateToken, requireRole('ADMIN', 'MANAGE
   }
 });
 
+// Small, money-free roster endpoint used by Phone Distribution. Moola Plus
+// agents are upstream records, so this route is the source of truth for who
+// can receive phone stock. Phone Champions are limited to their assigned
+// sector and TCs to their assigned districts.
+router.get('/moola-plus/phone-agents', authenticateToken, requireRole('ADMIN', 'TC', 'PHONE_CHAMPION'), async (req, res) => {
+  try {
+    const [registry, districts, assignment] = await Promise.all([
+      fetchDdinAgentData(),
+      req.user.role === 'PHONE_CHAMPION' ? Promise.resolve(null) : allowedNetworkDistricts(req.user),
+      req.user.role === 'PHONE_CHAMPION'
+        ? prisma.phoneChampionAssignment.findFirst({
+          where: { championId: req.user.id, isActive: true },
+          select: { territory: { select: { id: true, name: true, type: true, parent: { select: { id: true, name: true, type: true } } } } },
+        })
+        : Promise.resolve(null),
+    ]);
+    if (req.user.role === 'PHONE_CHAMPION' && !assignment) return res.status(403).json({ error: 'This Champion has no active phone distribution assignment.' });
+
+    let agents = await withMoolaFieldLocations(registry.agents, districts, req.user.role === 'TC');
+    if (assignment) {
+      const assignedSector = normalizedFilter(assignment.territory?.name);
+      const assignedDistrict = normalizedFilter(assignment.territory?.parent?.name);
+      agents = agents.filter((agent) => normalizedFilter(agent.fieldLocation?.sector || agent.sector) === assignedSector
+        && normalizedFilter(agent.fieldLocation?.district || agent.district) === assignedDistrict
+        && !agent.fieldLocation?.isOnHold
+        && agent.pendingTransfer?.status !== 'ON_HOLD');
+    } else {
+      agents = agents.filter((agent) => !agent.fieldLocation?.isOnHold && agent.pendingTransfer?.status !== 'ON_HOLD');
+    }
+
+    const search = String(req.query.search || '').trim().toLocaleLowerCase();
+    const requestedAgentIds = new Set(String(req.query.agentIds || '').split(',').map((id) => id.trim()).filter(Boolean));
+    if (requestedAgentIds.size) agents = agents.filter((agent) => requestedAgentIds.has(String(agent.id)));
+    if (search) agents = agents.filter((agent) => [agent.id, agent.name, agent.loginName, agent.phone, agent.district, agent.sector]
+      .some((value) => String(value || '').toLocaleLowerCase().includes(search)));
+
+    agents.sort((left, right) => String(left.name || left.loginName).localeCompare(String(right.name || right.loginName)));
+    const requestedPage = Number.parseInt(req.query.page, 10);
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
+    const pages = Math.ceil(agents.length / limit);
+    const page = Math.min(Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1, Math.max(pages, 1));
+    const data = agents.slice((page - 1) * limit, page * limit).map((agent) => ({
+      id: String(agent.id),
+      name: String(agent.name || agent.loginName || 'Moola Plus agent'),
+      loginName: String(agent.loginName || ''),
+      phoneNumber: String(agent.phone || ''),
+      province: String(agent.province || ''),
+      district: String(agent.fieldLocation?.district || agent.district || ''),
+      sector: String(agent.fieldLocation?.sector || agent.sector || ''),
+      isOnHold: Boolean(agent.fieldLocation?.isOnHold || agent.pendingTransfer?.status === 'ON_HOLD'),
+      activityStatus: String(agent.activityStatus || ''),
+    }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ data, total: agents.length, page, limit, pages, fetchedAt: registry.fetchedAt, stale: registry.stale });
+  } catch (error) {
+    console.error('Moola Plus phone roster error:', error.name || 'Error');
+    res.status(502).json({ error: 'Could not load eligible Moola Plus agents.' });
+  }
+});
+
 router.get('/irembo/agents', authenticateToken, requireRole('ADMIN', 'MANAGER', 'TC', 'CHAMPION'), async (req, res) => {
   try {
     const [feed, districts] = await Promise.all([fetchIremboActivityData(), allowedNetworkDistricts(req.user)]);

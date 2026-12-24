@@ -58,7 +58,7 @@ router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
   const phone = await prisma.phone.findFirst({ where: { OR: [
     ...(serialNumber ? [{ serialNumber }, { imei: serialNumber }, { imei2: serialNumber }] : []),
     ...(imei ? [{ imei }, { imei2: imei }, { serialNumber: imei }] : []),
-  ] }, include: { model: { select: { brand: true, name: true } }, holderUser: { select: { id: true, role: true } }, holderAgent: { select: { id: true } } } });
+  ] }, include: { model: { select: { brand: true, name: true } }, holderUser: { select: { id: true, role: true } }, holderMoolaAgent: { select: { externalAgentId: true, loginName: true } } } });
   if (!phone) return res.status(404).json({ error: 'No phone matches the supplied identifier.' });
   if (req.body.model) {
     const reportedModel = typeof req.body.model === 'string'
@@ -69,13 +69,13 @@ router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
   }
   if (phone.status !== 'ASSIGNED' || phone.pendingTransferId) return res.status(409).json({ error: 'Only an assigned phone without a pending transfer can be reported sold.' });
   const sellerMatches = sellerType === 'AGENT'
-    ? phone.holderAgentId === sellerId
+    ? phone.holderMoolaAgentId === sellerId
     : phone.holderUserId === sellerId && ['TC', 'PHONE_CHAMPION', 'CHAMPION'].includes(phone.holderUser?.role);
   if (!sellerMatches) return res.status(409).json({ error: 'The sale seller does not match the phone’s current holder.' });
 
   try {
     const sale = await prisma.$transaction(async (tx) => {
-      const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null } });
+      const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } });
       if (claimed.count !== 1) {
         const conflict = new Error('Phone holder changed before the sale event could be applied.');
         conflict.status = 409;
@@ -85,7 +85,7 @@ router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
         externalEventId: eventId,
         phoneId: phone.id,
         sellerUserId: sellerType === 'USER' ? sellerId : null,
-        sellerAgentId: sellerType === 'AGENT' ? sellerId : null,
+        sellerMoolaAgentId: sellerType === 'AGENT' ? sellerId : null,
         saleReference,
         soldAt,
         rawPayload: req.body,
@@ -95,6 +95,7 @@ router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
         action: 'SOLD_EXTERNALLY',
         fromUserId: phone.holderUserId,
         fromAgentId: phone.holderAgentId,
+        fromMoolaAgentId: phone.holderMoolaAgentId,
         actorId: sellerType === 'USER' ? sellerId : null,
         previousStatus: 'ASSIGNED',
         newStatus: 'SOLD',
@@ -114,6 +115,121 @@ router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
   }
 }));
 
+router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) => {
+  const payload = req.body || {};
+  const notificationId = String(payload.notificationId ?? '').trim();
+  const attempt = Number(payload.attempt);
+  const agent = payload.agent || {};
+  const customer = payload.customer || {};
+  const sale = payload.sale || {};
+  const agentId = String(agent.id ?? '').trim();
+  const agentName = String(agent.name ?? '').trim();
+  const agentUsername = String(agent.username ?? '').trim();
+  const customerFirstName = String(customer.firstName ?? '').trim();
+  const customerLastName = String(customer.lastName ?? '').trim();
+  const customerMsisdn = String(customer.msisdn ?? '').trim();
+  const saleId = String(sale.id ?? '').trim();
+  const onboardDate = sale.onboardDate ? new Date(sale.onboardDate) : null;
+  const deviceName = String(sale.deviceName ?? '').trim();
+  const imei = String(sale.imei ?? '').trim().replace(/\s+/g, '');
+  const loanTitle = String(sale.loanTitle ?? '').trim();
+  const downPayment = Number(sale.downPayment);
+  const loanAmount = Number(sale.loanAmount);
+  const storeName = String(sale.storeName ?? '').trim();
+  const storeAddress = String(sale.storeAddress ?? '').trim();
+  const repName = String(sale.repName ?? '').trim();
+  const textFields = [notificationId, agentId, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn, saleId, deviceName, imei, loanTitle, storeName, storeAddress, repName];
+  if (textFields.some((value) => !value) || notificationId.length > 180 || agentId.length > 180 || agentName.length > 200 || agentUsername.length > 180 || customerFirstName.length > 160 || customerLastName.length > 160 || customerMsisdn.length > 60 || saleId.length > 160 || deviceName.length > 180 || !/^\d{15}$/.test(imei) || loanTitle.length > 180 || storeName.length > 180 || storeAddress.length > 500 || repName.length > 200) {
+    return res.status(400).json({ error: 'Provide all notification, agent, customer and sale fields with valid lengths; sale.imei must contain 15 digits.' });
+  }
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || !onboardDate || Number.isNaN(onboardDate.getTime()) || sale.downPayment === undefined || sale.downPayment === null || sale.downPayment === '' || !Number.isFinite(downPayment) || downPayment < 0 || sale.loanAmount === undefined || sale.loanAmount === null || sale.loanAmount === '' || !Number.isFinite(loanAmount) || loanAmount < 0 || downPayment > 999999999999.99 || loanAmount > 999999999999.99) {
+    return res.status(400).json({ error: 'attempt must be a positive integer, sale.onboardDate must be valid, and sale amounts must be non-negative numbers.' });
+  }
+
+  const priorAttempt = await prisma.phoneSaleNotification.findUnique({ where: { notificationId_attempt: { notificationId, attempt } } });
+  if (priorAttempt) return res.json({ accepted: priorAttempt.status === 'PROCESSED' || priorAttempt.status === 'DUPLICATE', duplicate: true, notificationId, attempt, phoneId: priorAttempt.phoneId, status: priorAttempt.status });
+
+  let notification;
+  try {
+    notification = await prisma.phoneSaleNotification.create({ data: {
+      notificationId, attempt, agentId, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn,
+      saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
+      storeName, storeAddress, repName, rawPayload: payload,
+    } });
+  } catch (error) {
+    if (error.code === 'P2002') {
+      const duplicateAttempt = await prisma.phoneSaleNotification.findUnique({ where: { notificationId_attempt: { notificationId, attempt } } });
+      if (duplicateAttempt) return res.json({ accepted: duplicateAttempt.status === 'PROCESSED' || duplicateAttempt.status === 'DUPLICATE', duplicate: true, notificationId, attempt, phoneId: duplicateAttempt.phoneId, status: duplicateAttempt.status });
+    }
+    throw error;
+  }
+
+  const earlierAttempt = await prisma.phoneSaleNotification.findFirst({
+    where: { notificationId, NOT: { id: notification.id } },
+    orderBy: { attempt: 'desc' },
+    select: { saleId: true, imei: true, agentId: true },
+  });
+  if (earlierAttempt && (earlierAttempt.saleId !== saleId || earlierAttempt.imei !== imei || earlierAttempt.agentId !== agentId)) {
+    await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'A retry must preserve the original notification, agent and phone details.' } });
+    return res.status(409).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: 'A retry must preserve the original notification, agent and phone details.' });
+  }
+
+  const reject = async (status, message) => {
+    await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: message.slice(0, 1000) } });
+    return res.status(status).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: message });
+  };
+  const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, include: { holderMoolaAgent: { select: { externalAgentId: true, loginName: true } } } });
+  if (!phone) return reject(404, 'No registered phone matches sale.imei.');
+  const externalEventId = `moola-sale:${saleId}`;
+  const previousSale = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
+  if (previousSale) {
+    if (previousSale.phoneId !== phone.id || previousSale.sellerMoolaAgentId !== agentId) return reject(409, 'This sale ID was already used for a different phone or Moola Plus agent.');
+    await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
+    return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
+  }
+  if (phone.status !== 'ASSIGNED' || phone.pendingTransferId || phone.holderMoolaAgentId !== agentId) {
+    return reject(409, 'This phone is not currently assigned to the Moola Plus agent in this notification.');
+  }
+  if (phone.holderMoolaAgent?.loginName && phone.holderMoolaAgent.loginName.toLocaleLowerCase() !== agentUsername.toLocaleLowerCase()) {
+    return reject(409, 'The agent username does not match the current Moola Plus stock holder.');
+  }
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const previousSale = await tx.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
+      if (previousSale) {
+        if (previousSale.phoneId !== phone.id || previousSale.sellerMoolaAgentId !== agentId) {
+          await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'This sale ID was already used for a different phone or Moola Plus agent.' } });
+          return { conflict: true };
+        }
+        await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
+        return { duplicate: true };
+      }
+      const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderMoolaAgentId: agentId, holderUserId: null, holderAgentId: null }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } });
+      if (claimed.count !== 1) throw Object.assign(new Error('The phone assignment changed while this sale was being processed.'), { status: 409 });
+      await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
+      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromMoolaAgentId: agentId, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
+      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderMoolaAgentId: agentId }, after: { status: 'SOLD', holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentUsername, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
+      await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
+      return { processed: true };
+    }, { maxWait: 10000, timeout: 30000 });
+    if (result.conflict) return reject(409, 'This sale ID was already used for a different phone.');
+    if (result.duplicate) return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
+    return res.status(201).json({ accepted: true, duplicate: false, notificationId, attempt, phoneId: phone.id, status: 'PROCESSED' });
+  } catch (error) {
+    if (error.code === 'P2002') {
+      const existing = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
+      if (existing?.phoneId === phone.id && existing?.sellerMoolaAgentId === agentId) {
+        await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
+        return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
+      }
+      return reject(409, 'This sale ID has already been recorded.');
+    }
+    if (error.status === 409) return reject(409, error.message);
+    throw error;
+  }
+}));
+
 router.get('/agent-stock', wrap(async (req, res) => {
   const expected = process.env.PHONE_STOCK_API_TOKEN;
   const supplied = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
@@ -125,17 +241,17 @@ router.get('/agent-stock', wrap(async (req, res) => {
   const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 50;
   const search = String(req.query.search || '').trim().slice(0, 100);
   const agentId = String(req.query.agentId || '').trim();
-  const where = { status: 'ASSIGNED', holderAgentId: { not: null }, holderAgent: { is: { status: 'ACTIVE', isDemo: false } } };
-  if (agentId) where.holderAgentId = agentId;
-  if (search) where.holderAgent = { is: { status: 'ACTIVE', isDemo: false, OR: [{ agentId: { contains: search, mode: 'insensitive' } }, { name: { contains: search, mode: 'insensitive' } }] } };
+  const where = { status: 'ASSIGNED', holderMoolaAgentId: { not: null }, holderMoolaAgent: { is: { isOnHold: false } } };
+  if (agentId) where.holderMoolaAgentId = agentId;
+  if (search) where.holderMoolaAgent = { is: { isOnHold: false, OR: [{ loginName: { contains: search, mode: 'insensitive' } }, { name: { contains: search, mode: 'insensitive' } }] } };
   const [total, rows, grouped] = await Promise.all([
     prisma.phone.count({ where }),
-    prisma.phone.findMany({ where, orderBy: [{ holderAgentId: 'asc' }, { createdAt: 'asc' }], skip: (page - 1) * limit, take: limit, include: { model: { select: { brand: true, name: true } }, holderAgent: { select: { id: true, agentId: true, name: true, phoneNumber: true } }, movements: { where: { action: 'DISTRIBUTED_TO_AGENT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } } } }),
-    prisma.phone.groupBy({ by: ['holderAgentId'], where, _count: { _all: true } }),
+    prisma.phone.findMany({ where, orderBy: [{ holderMoolaAgentId: 'asc' }, { createdAt: 'asc' }], skip: (page - 1) * limit, take: limit, include: { model: { select: { brand: true, name: true } }, holderMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true, phoneNumber: true } }, movements: { where: { action: 'DISTRIBUTED_TO_MOOLA_PLUS_AGENT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } } } }),
+    prisma.phone.groupBy({ by: ['holderMoolaAgentId'], where, _count: { _all: true } }),
   ]);
-  const groupAgentIds = grouped.map((item) => item.holderAgentId).filter(Boolean);
-  const groupAgents = groupAgentIds.length ? await prisma.agent.findMany({ where: { id: { in: groupAgentIds } }, select: { id: true, agentId: true, name: true } }) : [];
-  const agentById = new Map(groupAgents.map((agent) => [agent.id, agent]));
+  const groupAgentIds = grouped.map((item) => item.holderMoolaAgentId).filter(Boolean);
+  const groupAgents = groupAgentIds.length ? await prisma.phoneMoolaAgent.findMany({ where: { externalAgentId: { in: groupAgentIds } }, select: { externalAgentId: true, loginName: true, name: true } }) : [];
+  const agentById = new Map(groupAgents.map((agent) => [agent.externalAgentId, agent]));
   res.setHeader('Cache-Control', 'no-store');
   res.json({ apiVersion: 'v1', data: rows.map((phone) => ({
     phoneId: phone.id,
@@ -144,10 +260,10 @@ router.get('/agent-stock', wrap(async (req, res) => {
     imei2: phone.imei2,
     model: phone.model,
     status: phone.status,
-    assignedTo: { type: 'AGENT', id: phone.holderAgent.id, agentId: phone.holderAgent.agentId, name: phone.holderAgent.name, phoneNumber: phone.holderAgent.phoneNumber },
+    assignedTo: { type: 'MOOLA_PLUS_AGENT', id: phone.holderMoolaAgent.externalAgentId, agentId: phone.holderMoolaAgent.loginName, name: phone.holderMoolaAgent.name, phoneNumber: phone.holderMoolaAgent.phoneNumber },
     receivedAt: phone.receivedAt,
     assignedAt: phone.movements[0]?.createdAt || null,
-  })), agents: grouped.map((item) => ({ ...agentById.get(item.holderAgentId), phoneCount: item._count._all })), page, limit, total, pages: Math.ceil(total / limit) });
+  })), agents: grouped.map((item) => ({ ...agentById.get(item.holderMoolaAgentId), phoneCount: item._count._all })), page, limit, total, pages: Math.ceil(total / limit) });
 }));
 
 module.exports = router;

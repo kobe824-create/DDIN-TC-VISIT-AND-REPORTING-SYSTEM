@@ -17,6 +17,45 @@ function agentAllocationLimit() {
   const configured = Number.parseInt(process.env.PHONE_AGENT_ALLOCATION_LIMIT || '3', 10);
   return Number.isSafeInteger(configured) && configured >= 1 && configured <= 20 ? configured : 3;
 }
+function reportsServiceUrl() {
+  return String(process.env.REPORTS_SERVICE_URL || 'http://reports-service:3004').replace(/\/$/, '');
+}
+async function fetchEligibleMoolaAgents(req, params = {}) {
+  const url = new URL(`${reportsServiceUrl()}/api/v1/reports/moola-plus/phone-agents`);
+  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+  let response;
+  try {
+    response = await fetch(url, { headers: { Authorization: String(req.headers.authorization || '') }, signal: AbortSignal.timeout(10000) });
+  } catch {
+    throw httpError(503, 'Could not verify the Moola Plus roster right now. Try again shortly.');
+  }
+  if (!response.ok) {
+    if (response.status === 403) throw httpError(403, 'The Moola Plus agent is outside your assigned territory.');
+    throw httpError(502, 'Could not verify the Moola Plus agent against the current DDIN roster.');
+  }
+  return response.json();
+}
+function normalizeMoolaAgent(agent) {
+  return {
+    externalAgentId: String(agent.id),
+    name: cleanText(agent.name, 200) || cleanText(agent.loginName, 200) || 'Moola Plus agent',
+    loginName: cleanText(agent.loginName, 180) || cleanText(agent.id, 180),
+    phoneNumber: cleanText(agent.phoneNumber, 60) || null,
+    province: cleanText(agent.province, 120) || null,
+    district: cleanText(agent.district, 120) || null,
+    sector: cleanText(agent.sector, 120) || null,
+    isOnHold: Boolean(agent.isOnHold),
+    rosterUpdatedAt: new Date(),
+  };
+}
+async function cacheMoolaAgent(client, agent) {
+  const data = normalizeMoolaAgent(agent);
+  return client.phoneMoolaAgent.upsert({
+    where: { externalAgentId: data.externalAgentId },
+    create: data,
+    update: { name: data.name, loginName: data.loginName, phoneNumber: data.phoneNumber, province: data.province, district: data.district, sector: data.sector, isOnHold: data.isOnHold, rosterUpdatedAt: data.rosterUpdatedAt },
+  });
+}
 const imageUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, callback) => callback(null, phoneImageDir),
@@ -138,6 +177,26 @@ async function getAgentScope(req, client = prisma) {
   ] };
 }
 
+async function getMoolaAgentScope(req, client = prisma) {
+  if (req.user.role === 'ADMIN') return {};
+  if (req.user.role === 'TC') {
+    const districts = await client.tcTerritoryAssignment.findMany({
+      where: { tcId: req.user.id, isActive: true, territory: { is: { type: 'DISTRICT', isActive: true } } },
+      select: { territory: { select: { name: true } } },
+    });
+    const names = districts.map(({ territory }) => territory.name);
+    return names.length ? { district: { in: names, mode: 'insensitive' } } : { externalAgentId: { in: [] } };
+  }
+  const assignment = req.phoneChampionAssignment;
+  if (!assignment) throw httpError(403, 'This Champion has no active phone distribution assignment.');
+  const territory = await client.territory.findUnique({ where: { id: assignment.territory.id }, select: { name: true, parent: { select: { name: true } } } });
+  if (!territory) return { externalAgentId: { in: [] } };
+  return { AND: [
+    { sector: { equals: territory.name, mode: 'insensitive' } },
+    ...(territory.parent?.name ? [{ district: { equals: territory.parent.name, mode: 'insensitive' } }] : []),
+  ] };
+}
+
 async function canAccessAgent(req, agent, client = prisma) {
   if (req.user.role === 'ADMIN') return true;
   const scope = await getAgentScope(req, client);
@@ -148,7 +207,8 @@ async function canAccessAgent(req, agent, client = prisma) {
 async function inventoryWhere(req, client = prisma) {
   if (req.user.role === 'ADMIN') return {};
   const scope = await getAgentScope(req, client);
-  return { OR: [{ holderUserId: req.user.id }, { holderAgent: { is: scope } }] };
+  const moolaScope = await getMoolaAgentScope(req, client);
+  return { OR: [{ holderUserId: req.user.id }, { holderAgent: { is: scope } }, { holderMoolaAgent: { is: moolaScope } }] };
 }
 
 function agentSelect() {
@@ -207,26 +267,33 @@ router.get('/dashboard', wrap(async (req, res) => {
   };
   let byHolder = { tcs: [], champions: [], agents: [] };
   if (req.user.role === 'ADMIN') {
-    const [tcPhones, championPhones, agentPhones, userGroups, agentGroups] = await Promise.all([
+    const [tcPhones, championPhones, agentPhones, userGroups, agentGroups, moolaAgentGroups] = await Promise.all([
       prisma.phone.count({ where: { status: 'ASSIGNED', holderUser: { is: { role: 'TC' } } } }),
       prisma.phone.count({ where: { status: 'ASSIGNED', holderUser: { is: { role: 'PHONE_CHAMPION' } } } }),
-      prisma.phone.count({ where: { status: 'ASSIGNED', holderAgentId: { not: null } } }),
+      prisma.phone.count({ where: { status: 'ASSIGNED', OR: [{ holderAgentId: { not: null } }, { holderMoolaAgentId: { not: null } }] } }),
       prisma.phone.groupBy({ by: ['holderUserId'], where: { status: 'ASSIGNED', holderUserId: { not: null } }, _count: { _all: true } }),
       prisma.phone.groupBy({ by: ['holderAgentId'], where: { status: 'ASSIGNED', holderAgentId: { not: null } }, _count: { _all: true } }),
+      prisma.phone.groupBy({ by: ['holderMoolaAgentId'], where: { status: 'ASSIGNED', holderMoolaAgentId: { not: null } }, _count: { _all: true } }),
     ]);
     Object.assign(counts, { assignedToTcs: tcPhones, assignedToChampions: championPhones, assignedToAgents: agentPhones });
     const userIds = userGroups.map((row) => row.holderUserId);
     const agentIds = agentGroups.map((row) => row.holderAgentId);
-    const [users, agents] = await Promise.all([
+    const moolaAgentIds = moolaAgentGroups.map((row) => row.holderMoolaAgentId);
+    const [users, agents, moolaAgents] = await Promise.all([
       userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, role: true, firstName: true, lastName: true } }) : [],
       agentIds.length ? prisma.agent.findMany({ where: { id: { in: agentIds } }, select: { id: true, agentId: true, name: true } }) : [],
+      moolaAgentIds.length ? prisma.phoneMoolaAgent.findMany({ where: { externalAgentId: { in: moolaAgentIds } }, select: { externalAgentId: true, loginName: true, name: true } }) : [],
     ]);
     const usersById = new Map(users.map((user) => [user.id, user]));
     const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+    const moolaAgentsById = new Map(moolaAgents.map((agent) => [agent.externalAgentId, agent]));
     byHolder = {
       tcs: userGroups.filter((row) => usersById.get(row.holderUserId)?.role === 'TC').map((row) => ({ ...usersById.get(row.holderUserId), phones: row._count._all })),
       champions: userGroups.filter((row) => usersById.get(row.holderUserId)?.role === 'PHONE_CHAMPION').map((row) => ({ ...usersById.get(row.holderUserId), phones: row._count._all })),
-      agents: agentGroups.map((row) => ({ ...agentsById.get(row.holderAgentId), phones: row._count._all })),
+      agents: [
+        ...moolaAgentGroups.map((row) => ({ id: row.holderMoolaAgentId, agentId: moolaAgentsById.get(row.holderMoolaAgentId)?.loginName, name: moolaAgentsById.get(row.holderMoolaAgentId)?.name, network: 'MOOLA_PLUS', phones: row._count._all })),
+        ...agentGroups.map((row) => ({ ...agentsById.get(row.holderAgentId), network: 'IREMBO', phones: row._count._all })),
+      ],
     };
   }
   res.json({ counts, byModel: models.map((row) => ({ modelId: row.modelId, model: modelNames.get(row.modelId) || 'Unknown model', phones: row._count._all })), byHolder });
@@ -377,41 +444,53 @@ router.get('/receipts', requireRole('ADMIN'), wrap(async (_req, res) => {
 }));
 
 router.get('/agents', wrap(async (req, res) => {
-  const scope = await getAgentScope(req);
   const requestedPage = Number.parseInt(req.query.page, 10);
   const requestedLimit = Number.parseInt(req.query.limit, 10);
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
   const search = cleanText(req.query.search, 120);
-  const where = { AND: [scope, { status: 'ACTIVE', isOnHold: false, isDemo: false }] };
-  if (search) where.AND.push({ OR: [
-    { name: { contains: search, mode: 'insensitive' } },
-    { agentId: { contains: search, mode: 'insensitive' } },
-    { businessName: { contains: search, mode: 'insensitive' } },
-    { phoneNumber: { contains: search, mode: 'insensitive' } },
-    { territory: { is: { name: { contains: search, mode: 'insensitive' } } } },
-    { sector: { is: { name: { contains: search, mode: 'insensitive' } } } },
-    { champion: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }] } } },
-  ] });
-  const [total, agents] = await Promise.all([
-    prisma.agent.count({ where }),
-    prisma.agent.findMany({
-      where,
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      skip: (page - 1) * limit,
-      take: limit,
-      select: {
-        ...agentSelect(),
-        phonesHeld: {
-          where: { status: 'ASSIGNED' },
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, serialNumber: true, imei: true, imei2: true, model: { select: { brand: true, name: true } } },
-        },
-      },
-    }),
-  ]);
-  const agentIds = agents.map((agent) => agent.id);
-  res.json({ data: agents.map((agent) => ({ ...agent, phoneCount: agent.phonesHeld.length, allocationLimit: agentAllocationLimit() })), total, page, limit, pages: Math.ceil(total / limit) });
+  const roster = await fetchEligibleMoolaAgents(req, { page, limit, ...(search ? { search } : {}) });
+  const rosterAgents = Array.isArray(roster.data) ? roster.data : [];
+  await Promise.all(rosterAgents.map((agent) => cacheMoolaAgent(prisma, agent)));
+  const agentIds = rosterAgents.map((agent) => String(agent.id));
+  const counts = agentIds.length ? await prisma.phone.groupBy({
+    by: ['holderMoolaAgentId'],
+    where: { holderMoolaAgentId: { in: agentIds }, status: 'ASSIGNED' },
+    _count: { _all: true },
+  }) : [];
+  const phoneCounts = new Map(counts.map((row) => [row.holderMoolaAgentId, row._count._all]));
+  const phonesHeld = agentIds.length ? await prisma.phone.findMany({
+    where: { holderMoolaAgentId: { in: agentIds }, status: 'ASSIGNED' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, serialNumber: true, imei: true, imei2: true, holderMoolaAgentId: true, model: { select: { brand: true, name: true } } },
+  }) : [];
+  const phonesByAgent = new Map();
+  for (const phone of phonesHeld) {
+    const rows = phonesByAgent.get(phone.holderMoolaAgentId) || [];
+    rows.push(phone);
+    phonesByAgent.set(phone.holderMoolaAgentId, rows);
+  }
+  res.json({
+    data: rosterAgents.map((agent) => ({
+      id: String(agent.id),
+      agentId: String(agent.loginName || agent.id),
+      name: agent.name,
+      loginName: agent.loginName,
+      phoneNumber: agent.phoneNumber,
+      territory: { name: agent.district || '' },
+      sector: { name: agent.sector || '' },
+      isOnHold: Boolean(agent.isOnHold),
+      phonesHeld: phonesByAgent.get(String(agent.id)) || [],
+      phoneCount: phoneCounts.get(String(agent.id)) || 0,
+      allocationLimit: agentAllocationLimit(),
+    })),
+    total: roster.total || 0,
+    page: roster.page || page,
+    limit: roster.limit || limit,
+    pages: roster.pages || 0,
+    fetchedAt: roster.fetchedAt,
+    stale: roster.stale,
+  });
 }));
 
 router.get('/champions', wrap(async (req, res) => {
@@ -532,13 +611,13 @@ router.get('/inventory', wrap(async (req, res) => {
   }
   if (req.query.modelId) where.modelId = cleanText(req.query.modelId, 80);
   if (req.query.holderUserId) where.holderUserId = cleanText(req.query.holderUserId, 80);
-  if (req.query.agentId) where.holderAgentId = cleanText(req.query.agentId, 80);
+  if (req.query.agentId) where.holderMoolaAgentId = cleanText(req.query.agentId, 180);
   if (req.query.holderRole) {
     const holderRole = cleanText(req.query.holderRole, 40).toUpperCase();
     if (!['ORGANIZATION', 'TC', 'PHONE_CHAMPION', 'AGENT'].includes(holderRole)) throw httpError(400, 'Choose a valid holder type.');
-    if (holderRole === 'ORGANIZATION') { where.holderUserId = null; where.holderAgentId = null; }
-    else if (holderRole === 'AGENT') where.holderAgentId = { not: null };
-    else { where.holderAgentId = null; where.holderUser = { is: { role: holderRole } }; }
+    if (holderRole === 'ORGANIZATION') { where.holderUserId = null; where.holderAgentId = null; where.holderMoolaAgentId = null; }
+    else if (holderRole === 'AGENT') { where.holderMoolaAgentId = { not: null }; where.holderAgentId = null; }
+    else { where.holderAgentId = null; where.holderMoolaAgentId = null; where.holderUser = { is: { role: holderRole } }; }
   }
   if (req.query.transferStatus) {
     const transferStatus = cleanText(req.query.transferStatus, 40).toUpperCase();
@@ -559,19 +638,20 @@ router.get('/inventory', wrap(async (req, res) => {
     { model: { is: { name: { contains: search, mode: 'insensitive' } } } },
     ...(req.user.role === 'ADMIN' ? [{ holderUser: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }] } } }] : []),
     ...(req.user.role === 'ADMIN' ? [{ holderAgent: { is: { OR: [{ name: { contains: search, mode: 'insensitive' } }, { agentId: { contains: search, mode: 'insensitive' } }] } } }] : []),
+    ...(req.user.role === 'ADMIN' ? [{ holderMoolaAgent: { is: { OR: [{ name: { contains: search, mode: 'insensitive' } }, { loginName: { contains: search, mode: 'insensitive' } }] } } }] : []),
   ] }];
   const [total, data] = await Promise.all([
     prisma.phone.count({ where }),
-    prisma.phone.findMany({ where, include: { model: true, receipt: { select: { supplier: true, reference: true, receivedAt: true } }, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } }, pendingTransfer: { select: { id: true, status: true, requestedAt: true } } }, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+    prisma.phone.findMany({ where, include: { model: true, receipt: { select: { supplier: true, reference: true, receivedAt: true } }, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } }, holderMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true, district: true, sector: true } }, pendingTransfer: { select: { id: true, status: true, requestedAt: true } } }, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
   ]);
   res.json({ data, total, page, limit, pages: Math.ceil(total / limit) });
 }));
 
 router.get('/inventory/:id/history', wrap(async (req, res) => {
   const where = await inventoryWhere(req);
-  const phone = await prisma.phone.findFirst({ where: { AND: [where, { id: req.params.id }] }, include: { model: true, receipt: true, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } } } });
+  const phone = await prisma.phone.findFirst({ where: { AND: [where, { id: req.params.id }] }, include: { model: true, receipt: true, holderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, holderAgent: { select: { id: true, agentId: true, name: true } }, holderMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true, district: true, sector: true } } } });
   if (!phone) throw httpError(404, 'Phone not found in your authorized inventory.');
-  const movements = await prisma.phoneMovement.findMany({ where: { phoneId: phone.id }, include: { actor: { select: { id: true, role: true, firstName: true, lastName: true } }, fromUser: { select: { id: true, role: true, firstName: true, lastName: true } }, toUser: { select: { id: true, role: true, firstName: true, lastName: true } }, fromAgent: { select: { id: true, agentId: true, name: true } }, toAgent: { select: { id: true, agentId: true, name: true } } }, orderBy: { createdAt: 'asc' } });
+  const movements = await prisma.phoneMovement.findMany({ where: { phoneId: phone.id }, include: { actor: { select: { id: true, role: true, firstName: true, lastName: true } }, fromUser: { select: { id: true, role: true, firstName: true, lastName: true } }, toUser: { select: { id: true, role: true, firstName: true, lastName: true } }, fromAgent: { select: { id: true, agentId: true, name: true } }, toAgent: { select: { id: true, agentId: true, name: true } }, fromMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true } }, toMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true } } }, orderBy: { createdAt: 'asc' } });
   res.json({ phone, movements });
 }));
 
@@ -586,9 +666,9 @@ router.patch('/inventory/:id/status', requireRole('ADMIN'), wrap(async (req, res
     if (before.pendingTransferId) throw httpError(409, 'Resolve the pending transfer before changing this phone status.');
     if (before.status === 'SOLD') throw httpError(409, 'A sold phone cannot be returned to stock through this action.');
     if (status === 'AVAILABLE' && !['RETURNED', 'DAMAGED', 'UNDER_INVESTIGATION'].includes(before.status)) throw httpError(409, 'Only returned or reviewed stock can be marked available.');
-    const data = { status, ...(status === 'RETURNED' || status === 'AVAILABLE' ? { holderUserId: null, holderAgentId: null } : {}) };
+    const data = { status, ...(status === 'RETURNED' || status === 'AVAILABLE' ? { holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } : {}) };
     const phone = await tx.phone.update({ where: { id: before.id }, data });
-    await tx.phoneMovement.create({ data: { phoneId: phone.id, action: status === 'RETURNED' ? 'RETURNED' : 'STATUS_UPDATED', fromUserId: before.holderUserId, fromAgentId: before.holderAgentId, actorId: req.user.id, previousStatus: before.status, newStatus: status, notes: note } });
+    await tx.phoneMovement.create({ data: { phoneId: phone.id, action: status === 'RETURNED' ? 'RETURNED' : 'STATUS_UPDATED', fromUserId: before.holderUserId, fromAgentId: before.holderAgentId, fromMoolaAgentId: before.holderMoolaAgentId, actorId: req.user.id, previousStatus: before.status, newStatus: status, notes: note } });
     await writeAudit(tx, { actorId: req.user.id, action: `PHONE_${status}`, resourceType: 'Phone', resourceId: phone.id, before, after: phone, context: { note } });
     return phone;
   });
@@ -621,41 +701,47 @@ router.post('/transfers', wrap(async (req, res) => {
   const ids = Array.isArray(req.body.phoneIds) ? [...new Set(req.body.phoneIds.map((id) => cleanText(id, 80)).filter(Boolean))] : [];
   if (!ids.length || ids.length > 100) throw httpError(400, 'Select between 1 and 100 individual phones.');
   const recipientUserId = cleanText(req.body.recipientUserId, 80) || null;
-  const recipientAgentId = cleanText(req.body.recipientAgentId, 80) || null;
-  if (Boolean(recipientUserId) === Boolean(recipientAgentId)) throw httpError(400, 'Choose exactly one recipient: a TC/Champion account or an Agent.');
+  const recipientMoolaAgentId = cleanText(req.body.recipientMoolaAgentId, 180) || null;
+  if (Boolean(recipientUserId) === Boolean(recipientMoolaAgentId)) throw httpError(400, 'Choose exactly one recipient: a TC/Champion account or a Moola Plus Agent.');
+  let moolaRosterAgent = null;
+  if (recipientMoolaAgentId) {
+    const roster = await fetchEligibleMoolaAgents(req, { agentIds: recipientMoolaAgentId, page: 1, limit: 1 });
+    moolaRosterAgent = (roster.data || []).find((agent) => String(agent.id) === recipientMoolaAgentId) || null;
+    if (!moolaRosterAgent || moolaRosterAgent.isOnHold) throw httpError(404, 'Choose an eligible Moola Plus Agent in your assigned territory.');
+  }
   const reason = validateTransferReason(req.body.reason);
   const result = await prisma.$transaction(async (tx) => {
     const phones = await tx.phone.findMany({ where: { id: { in: ids }, pendingTransferId: null }, orderBy: { id: 'asc' } });
     if (phones.length !== ids.length) throw httpError(409, 'One or more phones are missing or already reserved by another transfer.');
     const senderUserId = phones[0].holderUserId || null;
     const senderAgentId = phones[0].holderAgentId || null;
-    if (senderAgentId || phones.some((phone) => phone.holderUserId !== senderUserId || phone.holderAgentId !== senderAgentId)) throw httpError(409, 'A transfer must contain phones from one current holder. Agents cannot initiate transfers.');
+    const senderMoolaAgentId = phones[0].holderMoolaAgentId || null;
+    if (senderAgentId || senderMoolaAgentId || phones.some((phone) => phone.holderUserId !== senderUserId || phone.holderAgentId !== senderAgentId || phone.holderMoolaAgentId !== senderMoolaAgentId)) throw httpError(409, 'A transfer must contain phones from one current holder. Agents cannot initiate transfers.');
     if (req.user.role !== 'ADMIN' && senderUserId !== req.user.id) throw httpError(403, 'You can only transfer phones currently held by your account.');
     if (req.user.role === 'ADMIN' && senderUserId !== null) throw httpError(403, 'Administrators can transfer central stock only. Stock held by a TC or Champion must be transferred by that holder.');
     if (phones.some((phone) => !['AVAILABLE', 'ASSIGNED'].includes(phone.status))) throw httpError(409, 'Only available or assigned phones can be transferred.');
 
-    let recipientAgent = null;
+    let recipientMoolaAgent = null;
     let recipientUser = null;
     if (recipientUserId) {
       recipientUser = await tx.user.findUnique({ where: { id: recipientUserId }, select: { id: true, role: true, isActive: true } });
       await checkRecipientUser(req, recipientUser, tx);
     } else {
-      recipientAgent = await tx.agent.findUnique({ where: { id: recipientAgentId }, select: { id: true, name: true, agentId: true, territoryId: true, sectorId: true, cellId: true, villageId: true, status: true, isOnHold: true, isDemo: true } });
-      if (!recipientAgent || recipientAgent.status !== 'ACTIVE' || recipientAgent.isOnHold || recipientAgent.isDemo) throw httpError(404, 'Choose an active, non-demo Agent who is not on hold.');
-      if (!(await canAccessAgent(req, recipientAgent, tx))) throw httpError(403, 'This Agent is outside your phone distribution assignment.');
+      recipientMoolaAgent = await cacheMoolaAgent(tx, moolaRosterAgent);
+      if (!recipientMoolaAgent || recipientMoolaAgent.isOnHold) throw httpError(404, 'Choose an eligible Moola Plus Agent in your assigned territory.');
       if (req.user.role === 'ADMIN') throw httpError(403, 'Admins must route phones through a TC or Phone Champion.');
-      await tx.$queryRaw`SELECT "id" FROM "Agent" WHERE "id" = ${recipientAgent.id}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT "externalAgentId" FROM "PhoneMoolaAgent" WHERE "externalAgentId" = ${recipientMoolaAgent.externalAgentId} FOR UPDATE`;
       const allocationLimit = agentAllocationLimit();
-      const alreadyHeld = await tx.phone.count({ where: { holderAgentId: recipientAgent.id, status: 'ASSIGNED' } });
-      if (alreadyHeld + phones.length > allocationLimit) throw httpError(409, `This Agent can hold up to ${allocationLimit} phones; ${alreadyHeld} are already assigned.`);
+      const alreadyHeld = await tx.phone.count({ where: { holderMoolaAgentId: recipientMoolaAgent.externalAgentId, status: 'ASSIGNED' } });
+      if (alreadyHeld + phones.length > allocationLimit) throw httpError(409, `This Moola Plus Agent can hold up to ${allocationLimit} phones; ${alreadyHeld} are already assigned.`);
     }
 
-    const immediateHandoff = Boolean(recipientAgent);
+    const immediateHandoff = Boolean(recipientMoolaAgent);
     const transfer = await tx.phoneTransfer.create({ data: {
       status: immediateHandoff ? 'ACCEPTED' : 'PENDING',
       senderUserId,
       recipientUserId,
-      recipientAgentId,
+      recipientMoolaAgentId,
       requestedById: req.user.id,
       ...(immediateHandoff ? { reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: 'Distributor confirmed the physical handoff.' } : {}),
       reason,
@@ -663,26 +749,26 @@ router.post('/transfers', wrap(async (req, res) => {
     await tx.phoneTransferItem.createMany({ data: phones.map((phone) => ({ transferId: transfer.id, phoneId: phone.id })) });
     for (const phone of phones) {
       const reserved = await tx.phone.updateMany({
-        where: { id: phone.id, pendingTransferId: null, holderUserId: senderUserId, holderAgentId: null, status: phone.status },
+        where: { id: phone.id, pendingTransferId: null, holderUserId: senderUserId, holderAgentId: null, holderMoolaAgentId: null, status: phone.status },
         data: immediateHandoff ? { pendingTransferId: transfer.id } : { pendingTransferId: transfer.id },
       });
       if (reserved.count !== 1) throw httpError(409, 'A phone changed holder while this transfer was being created. Refresh inventory and retry.');
     }
     if (immediateHandoff) {
       for (const phone of phones) {
-        await tx.phone.update({ where: { id: phone.id }, data: { holderUserId: null, holderAgentId: recipientAgent.id, pendingTransferId: null, status: 'ASSIGNED' } });
-        await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'DISTRIBUTED_TO_AGENT', fromUserId: phone.holderUserId, toAgentId: recipientAgent.id, actorId: req.user.id, transferId: transfer.id, previousStatus: phone.status, newStatus: 'ASSIGNED', notes: reason } });
+        await tx.phone.update({ where: { id: phone.id }, data: { holderUserId: null, holderAgentId: null, holderMoolaAgentId: recipientMoolaAgent.externalAgentId, pendingTransferId: null, status: 'ASSIGNED' } });
+        await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'DISTRIBUTED_TO_MOOLA_PLUS_AGENT', fromUserId: phone.holderUserId, toMoolaAgentId: recipientMoolaAgent.externalAgentId, actorId: req.user.id, transferId: transfer.id, previousStatus: phone.status, newStatus: 'ASSIGNED', notes: reason } });
       }
     } else {
       await tx.phoneMovement.createMany({ data: phones.map((phone) => ({ phoneId: phone.id, action: 'TRANSFER_REQUESTED', fromUserId: senderUserId, toUserId: recipientUser.id, actorId: req.user.id, transferId: transfer.id, previousStatus: phone.status, newStatus: phone.status, notes: reason })) });
     }
-    await writeAudit(tx, { actorId: req.user.id, action: immediateHandoff ? 'PHONE_DISTRIBUTED_TO_AGENT' : 'PHONE_TRANSFER_REQUESTED', resourceType: 'PhoneTransfer', resourceId: transfer.id, after: { status: transfer.status, senderUserId, recipientUserId, recipientAgentId, phoneIds: ids }, context: { reason } });
-    const complete = await tx.phoneTransfer.findUnique({ where: { id: transfer.id }, include: { items: { include: { phone: { include: { model: true } } } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+    await writeAudit(tx, { actorId: req.user.id, action: immediateHandoff ? 'PHONE_DISTRIBUTED_TO_MOOLA_PLUS_AGENT' : 'PHONE_TRANSFER_REQUESTED', resourceType: 'PhoneTransfer', resourceId: transfer.id, after: { status: transfer.status, senderUserId, recipientUserId, recipientMoolaAgentId, phoneIds: ids }, context: { reason } });
+    const complete = await tx.phoneTransfer.findUnique({ where: { id: transfer.id }, include: { items: { include: { phone: { include: { model: true, holderMoolaAgent: true } } } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, recipientMoolaAgent: true, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
     return complete;
   }, { maxWait: 10000, timeout: 30000 });
   if (result.recipientUserId && result.status === 'PENDING') publish(result.recipientUserId, 'transfer', { transferId: result.id, status: result.status });
   publish(result.requestedById, 'transfer', { transferId: result.id, status: result.status });
-  res.status(201).json({ transfer: result, recipientAcknowledgement: result.recipientAgentId ? 'Distributor-confirmed handoff' : 'Recipient acceptance required' });
+  res.status(201).json({ transfer: result, recipientAcknowledgement: result.recipientAgentId || result.recipientMoolaAgentId ? 'Distributor-confirmed handoff' : 'Recipient acceptance required' });
 }));
 
 router.get('/transfers', wrap(async (req, res) => {
@@ -691,6 +777,8 @@ router.get('/transfers', wrap(async (req, res) => {
     { recipientUserId: req.user.id },
     ...(req.user.role === 'TC' ? [{ recipientAgent: { is: await getAgentScope(req) } }] : []),
     ...(req.user.role === 'PHONE_CHAMPION' ? [{ recipientAgent: { is: await getAgentScope(req) } }] : []),
+    ...(req.user.role === 'TC' ? [{ recipientMoolaAgent: { is: await getMoolaAgentScope(req) } }] : []),
+    ...(req.user.role === 'PHONE_CHAMPION' ? [{ recipientMoolaAgent: { is: await getMoolaAgentScope(req) } }] : []),
   ] };
   const where = { AND: [scope] };
   if (req.query.status) where.AND.push({ status: cleanText(req.query.status, 40).toUpperCase() });
@@ -700,9 +788,10 @@ router.get('/transfers', wrap(async (req, res) => {
     { recipientUser: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }, { username: { contains: search, mode: 'insensitive' } }] } } },
     { requestedBy: { is: { OR: [{ firstName: { contains: search, mode: 'insensitive' } }, { lastName: { contains: search, mode: 'insensitive' } }, { username: { contains: search, mode: 'insensitive' } }] } } },
     { recipientAgent: { is: { OR: [{ name: { contains: search, mode: 'insensitive' } }, { agentId: { contains: search, mode: 'insensitive' } }] } } },
+    { recipientMoolaAgent: { is: { OR: [{ name: { contains: search, mode: 'insensitive' } }, { loginName: { contains: search, mode: 'insensitive' } }] } } },
     { items: { some: { phone: { is: { OR: [{ serialNumber: { contains: search, mode: 'insensitive' } }, { imei: { contains: search } }, { imei2: { contains: search } }, { model: { is: { brand: { contains: search, mode: 'insensitive' } } } }, { model: { is: { name: { contains: search, mode: 'insensitive' } } } }] } } } } },
   ] });
-  const transfers = await prisma.phoneTransfer.findMany({ where, orderBy: { requestedAt: 'desc' }, take: 200, include: { items: { include: { phone: { include: { model: true } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: { id: true, agentId: true, name: true } }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+  const transfers = await prisma.phoneTransfer.findMany({ where, orderBy: { requestedAt: 'desc' }, take: 200, include: { items: { include: { phone: { include: { model: true, holderMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true } } } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: { id: true, agentId: true, name: true } }, recipientMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true } }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
   res.json({ data: transfers });
 }));
 
@@ -715,7 +804,7 @@ router.post('/transfers/:id/accept', wrap(async (req, res) => {
     if (claimed.count !== 1) throw httpError(409, 'This transfer was already reviewed.');
     for (const item of before.items) {
       const phone = item.phone;
-      const changed = await tx.phone.updateMany({ where: { id: phone.id, pendingTransferId: before.id, holderUserId: before.senderUserId, holderAgentId: null }, data: { holderUserId: req.user.id, holderAgentId: null, pendingTransferId: null, status: 'ASSIGNED' } });
+      const changed = await tx.phone.updateMany({ where: { id: phone.id, pendingTransferId: before.id, holderUserId: before.senderUserId, holderAgentId: null, holderMoolaAgentId: null }, data: { holderUserId: req.user.id, holderAgentId: null, holderMoolaAgentId: null, pendingTransferId: null, status: 'ASSIGNED' } });
       if (changed.count !== 1) throw httpError(409, 'A reserved phone changed before acceptance; this transfer was not completed.');
       await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'TRANSFER_ACCEPTED', fromUserId: phone.holderUserId, toUserId: req.user.id, actorId: req.user.id, transferId: before.id, previousStatus: phone.status, newStatus: 'ASSIGNED', notes: before.reason } });
     }
@@ -747,7 +836,7 @@ router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION
   if (!requestedPhoneIds.length || requestedPhoneIds.length > 100) throw httpError(400, 'Select the phone or phones to return.');
   const transfer = await prisma.$transaction(async (tx) => {
     const before = await tx.phoneTransfer.findUnique({ where: { id: req.params.id }, include: { items: { include: { phone: true } } } });
-    if (!before || before.status !== 'ACCEPTED' || !before.recipientAgentId || !before.senderUserId || !before.items.length) {
+    if (!before || before.status !== 'ACCEPTED' || (!before.recipientAgentId && !before.recipientMoolaAgentId) || !before.senderUserId || !before.items.length) {
       throw httpError(409, 'Only a completed TC or Champion handoff to an Agent can be reversed.');
     }
     if (req.user.role !== 'ADMIN' && before.requestedById !== req.user.id) {
@@ -760,18 +849,19 @@ router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION
       const returned = await tx.phone.updateMany({
         where: {
           id: item.phoneId,
-          holderAgentId: before.recipientAgentId,
+          ...(before.recipientMoolaAgentId ? { holderMoolaAgentId: before.recipientMoolaAgentId, holderAgentId: null } : { holderAgentId: before.recipientAgentId, holderMoolaAgentId: null }),
           holderUserId: null,
           pendingTransferId: null,
           status: 'ASSIGNED',
         },
-        data: { holderAgentId: null, holderUserId: before.senderUserId, status: 'ASSIGNED' },
+        data: { holderAgentId: null, holderMoolaAgentId: null, holderUserId: before.senderUserId, status: 'ASSIGNED' },
       });
       if (returned.count !== 1) throw httpError(409, 'A phone is no longer held by the Agent in this handoff. No phones were returned.');
       await tx.phoneMovement.create({ data: {
         phoneId: item.phoneId,
         action: 'TRANSFER_REVERSED',
         fromAgentId: before.recipientAgentId,
+        fromMoolaAgentId: before.recipientMoolaAgentId,
         toUserId: before.senderUserId,
         actorId: req.user.id,
         transferId: before.id,
@@ -780,17 +870,17 @@ router.post('/transfers/:id/reverse', requireRole('ADMIN', 'TC', 'PHONE_CHAMPION
         notes: note,
       } });
     }
-    const phonesReturnedToSender = await tx.phone.count({ where: { id: { in: before.items.map((item) => item.phoneId) }, holderUserId: before.senderUserId, holderAgentId: null, status: 'ASSIGNED' } });
+    const phonesReturnedToSender = await tx.phone.count({ where: { id: { in: before.items.map((item) => item.phoneId) }, holderUserId: before.senderUserId, holderAgentId: null, holderMoolaAgentId: null, status: 'ASSIGNED' } });
     const fullyReversed = phonesReturnedToSender === before.items.length;
     if (fullyReversed) {
       const changed = await tx.phoneTransfer.updateMany({
-        where: { id: before.id, status: 'ACCEPTED', recipientAgentId: before.recipientAgentId },
+        where: { id: before.id, status: 'ACCEPTED', ...(before.recipientMoolaAgentId ? { recipientMoolaAgentId: before.recipientMoolaAgentId } : { recipientAgentId: before.recipientAgentId }) },
         data: { status: 'CANCELLED', reviewedById: req.user.id, reviewedAt: new Date(), reviewNote: note },
       });
       if (changed.count !== 1) throw httpError(409, 'This handoff was already cancelled or changed.');
     }
-    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_TRANSFER_REVERSED', resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status, recipientAgentId: before.recipientAgentId }, after: { status: fullyReversed ? 'CANCELLED' : 'ACCEPTED', senderUserId: before.senderUserId, phoneIds: selectedItems.map((item) => item.phoneId) }, context: { note, fullyReversed } });
-    return tx.phoneTransfer.findUnique({ where: { id: before.id }, include: { items: { include: { phone: { include: { model: true } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
+    await writeAudit(tx, { actorId: req.user.id, action: 'PHONE_TRANSFER_REVERSED', resourceType: 'PhoneTransfer', resourceId: before.id, before: { status: before.status, recipientAgentId: before.recipientAgentId, recipientMoolaAgentId: before.recipientMoolaAgentId }, after: { status: fullyReversed ? 'CANCELLED' : 'ACCEPTED', senderUserId: before.senderUserId, phoneIds: selectedItems.map((item) => item.phoneId) }, context: { note, fullyReversed } });
+    return tx.phoneTransfer.findUnique({ where: { id: before.id }, include: { items: { include: { phone: { include: { model: true, holderMoolaAgent: true } } } }, senderUser: { select: { id: true, role: true, firstName: true, lastName: true } }, recipientAgent: { select: agentSelect() }, recipientMoolaAgent: true, requestedBy: { select: { id: true, role: true, firstName: true, lastName: true } }, reviewedBy: { select: { id: true, role: true, firstName: true, lastName: true } } } });
   }, { maxWait: 10000, timeout: 30000 });
   publish(transfer.requestedById, 'transfer', { transferId: transfer.id, status: transfer.status });
   res.json({ transfer });
@@ -848,6 +938,47 @@ router.get('/audit', requireRole('ADMIN'), wrap(async (req, res) => {
   ];
   const events = await prisma.phoneAuditEvent.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit, include: { actor: { select: { id: true, role: true, firstName: true, lastName: true } } } });
   res.json({ data: events });
+}));
+
+router.get('/sale-notifications', requireRole('ADMIN'), wrap(async (req, res) => {
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedLimit = Number.parseInt(req.query.limit, 10);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
+  const where = {};
+  const status = cleanText(req.query.status, 40).toUpperCase();
+  if (status) {
+    if (!['RECEIVED', 'PROCESSED', 'DUPLICATE', 'REJECTED'].includes(status)) throw httpError(400, 'Choose a valid notification status.');
+    where.status = status;
+  }
+  const search = cleanText(req.query.search, 120);
+  if (search) where.OR = [
+    { notificationId: { contains: search, mode: 'insensitive' } },
+    { agentId: { contains: search, mode: 'insensitive' } },
+    { agentName: { contains: search, mode: 'insensitive' } },
+    { agentUsername: { contains: search, mode: 'insensitive' } },
+    { customerMsisdn: { contains: search, mode: 'insensitive' } },
+    { saleId: { contains: search, mode: 'insensitive' } },
+    { imei: { contains: search } },
+  ];
+  const [total, data] = await Promise.all([
+    prisma.phoneSaleNotification.count({ where }),
+    prisma.phoneSaleNotification.findMany({
+      where,
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * limit,
+      take: limit,
+      select: {
+        id: true, notificationId: true, attempt: true, agentId: true, agentName: true, agentUsername: true,
+        customerFirstName: true, customerLastName: true, customerMsisdn: true, saleId: true, onboardDate: true,
+        deviceName: true, imei: true, loanTitle: true, downPayment: true, loanAmount: true,
+        storeName: true, storeAddress: true, repName: true, status: true, phoneId: true, errorMessage: true,
+        receivedAt: true, processedAt: true,
+      },
+    }),
+  ]);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ data, total, page, limit, pages: Math.ceil(total / limit) });
 }));
 
 module.exports = router;
