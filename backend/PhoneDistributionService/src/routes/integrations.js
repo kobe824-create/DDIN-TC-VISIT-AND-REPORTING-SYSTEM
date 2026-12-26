@@ -178,7 +178,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: message.slice(0, 1000) } });
     return res.status(status).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: message });
   };
-  const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, include: { holderMoolaAgent: { select: { externalAgentId: true, loginName: true } } } });
+  const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, select: { id: true, status: true, pendingTransferId: true, holderMoolaAgentId: true } });
   if (!phone) return reject(404, 'No registered phone matches sale.imei.');
   const externalEventId = `moola-sale:${saleId}`;
   const previousSale = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
@@ -190,10 +190,6 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   if (phone.status !== 'ASSIGNED' || phone.pendingTransferId || phone.holderMoolaAgentId !== agentId) {
     return reject(409, 'This phone is not currently assigned to the Moola Plus agent in this notification.');
   }
-  if (phone.holderMoolaAgent?.loginName && phone.holderMoolaAgent.loginName.toLocaleLowerCase() !== agentUsername.toLocaleLowerCase()) {
-    return reject(409, 'The agent username does not match the current Moola Plus stock holder.');
-  }
-
   try {
     const result = await prisma.$transaction(async (tx) => {
       const previousSale = await tx.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });

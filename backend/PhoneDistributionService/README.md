@@ -128,7 +128,7 @@ Signature input is the exact string `<timestamp-header>.<raw-request-body>`, sig
 }
 ```
 
-The service stores each valid request in `PhoneSaleNotification`, including the customer and loan fields. It verifies that `sale.imei` belongs to an assigned phone held by the exact Moola Plus `agent.id`, and checks the reported username against the roster identity. On success it atomically records a `PhoneSaleEvent`, writes the phone movement and audit entry, changes status to `SOLD`, and clears every holder field. Unknown phones, mismatched agents, and conflicting sale IDs are stored with `REJECTED` status and an error message so the sender can correct or retry them. A successful first delivery returns `201` with `status: "PROCESSED"`; a completed repeat returns `200` with `duplicate: true`.
+The service stores each valid request in `PhoneSaleNotification`, including the customer and loan fields. It verifies that `sale.imei` belongs to an assigned phone held by the exact Moola Plus `agent.id`. The reported username is retained as notification information and does not determine agent identity or ownership. On success it atomically records a `PhoneSaleEvent`, writes the phone movement and audit entry, changes status to `SOLD`, and clears every holder field. Unknown phones, mismatched agent IDs, and conflicting sale IDs are stored with `REJECTED` status and an error message so the sender can correct or retry them. A successful first delivery returns `201` with `status: "PROCESSED"`; a completed repeat returns `200` with `duplicate: true`.
 
 ### Outgoing Agent stock query
 
