@@ -2681,6 +2681,11 @@ html, body, #root {
 .visit-report-section-heading > span { width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 9px; color: #fff; background: #202a4e; font-size: 15px; font-weight: 750; }
 .visit-report-section-heading h3 { margin: 0; color: #26344d; font-size: 16px; }
 .visit-report-section-heading p { margin: 3px 0 0; color: #687587; font-size: 12px; }
+.visit-multi-select-options { display: grid; gap: 8px; margin-top: 2px; }
+.visit-multi-select-option { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border: 1px solid #e4e8ef; border-radius: 8px; color: #35445b; background: #fff; cursor: pointer; }
+.visit-multi-select-option.is-selected { border-color: #7564ba; background: #f7f5fc; }
+.visit-multi-select-option input { width: 16px; height: 16px; accent-color: #5944a4; }
+.visit-multi-select-option span { font-size: 13px; }
 
 @media (max-width: 640px) {
   .request-modal { padding: 22px 17px; }

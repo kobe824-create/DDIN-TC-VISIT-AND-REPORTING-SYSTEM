@@ -6,6 +6,8 @@ import FormField from '../components/FormField';
 import { ConfirmDialog, LoadingState } from '../components';
 
 const emptyQuestion = () => ({ text: '', type: 'TEXT', section: 'DDIN', options: [] });
+const hasChoiceOptions = (type) => type === 'MULTIPLE_CHOICE' || type === 'MULTI_SELECT';
+const questionTypeLabel = (type) => type === 'MULTI_SELECT' ? 'Multiple choice · select all that apply' : type.replaceAll('_', ' ');
 
 const normalizeQuestions = (schema) => {
   const questions = Array.isArray(schema) ? schema
@@ -133,7 +135,7 @@ export default function ConfigPage() {
 
   const beginEditQuestion = (item) => {
     setEditingId(item.id);
-    setQuestion({ text: item.text, type: item.type, section: item.section, options: item.type === 'MULTIPLE_CHOICE' ? [...item.options] : [] });
+    setQuestion({ text: item.text, type: item.type, section: item.section, options: hasChoiceOptions(item.type) ? [...item.options] : [] });
     setShowEditor(true);
     setError(''); setNotice('');
   };
@@ -143,7 +145,7 @@ export default function ConfigPage() {
   const setQuestionType = (type) => setQuestion((current) => ({
     ...current,
     type,
-    options: type === 'MULTIPLE_CHOICE' ? (current.options.length ? current.options : ['', '']) : [],
+    options: hasChoiceOptions(type) ? (current.options.length ? current.options : ['', '']) : [],
   }));
 
   const updateOption = (index, value) => setQuestion((current) => ({
@@ -160,9 +162,9 @@ export default function ConfigPage() {
 
   const saveQuestion = async () => {
     if (!question.text.trim()) return;
-    const options = question.type === 'MULTIPLE_CHOICE' ? question.options.map((option) => option.trim()).filter(Boolean) : [];
-    if (question.type === 'MULTIPLE_CHOICE' && (options.length < 2 || options.length > 20 || new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length)) {
-      setError('Add 2–20 different answer options before saving this multiple-choice question.');
+    const options = hasChoiceOptions(question.type) ? question.options.map((option) => option.trim()).filter(Boolean) : [];
+    if (hasChoiceOptions(question.type) && (options.length < 2 || options.length > 20 || new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length)) {
+      setError('Add 2–20 different answer options before saving this choice question.');
       return;
     }
     setSaving(true); setError(''); setNotice('');
@@ -211,7 +213,7 @@ export default function ConfigPage() {
 
   const validOptionCount = question.options.map((option) => option.trim()).filter(Boolean).length;
   const optionValuesUnique = new Set(question.options.map((option) => option.trim().toLocaleLowerCase()).filter(Boolean)).size === validOptionCount;
-  const canSaveQuestion = Boolean(question.text.trim()) && (question.type !== 'MULTIPLE_CHOICE' || (validOptionCount >= 2 && validOptionCount <= 20 && optionValuesUnique));
+  const canSaveQuestion = Boolean(question.text.trim()) && (!hasChoiceOptions(question.type) || (validOptionCount >= 2 && validOptionCount <= 20 && optionValuesUnique));
 
   if (loading) return <LoadingState message="Loading visit settings…" />;
   return <div className="config-page page">
@@ -228,14 +230,14 @@ export default function ConfigPage() {
       {showEditor && <div className="add-question-panel">
         <FormField.Input label="Question" value={question.text} onChange={(event) => setQuestion({ ...question, text: event.target.value })} placeholder="What should the coordinator record?" />
         <FormField.Select label="Report section" value={question.section} onChange={(event) => setQuestion({ ...question, section: event.target.value })} options={[{ value: 'IREMBO', label: 'Section A · IREMBO · Required' }, { value: 'DDIN', label: 'Section B · DDIN · Optional' }]} />
-        <FormField.Select label="Answer type" value={question.type} onChange={(event) => setQuestionType(event.target.value)} options={[{ value: 'TEXT', label: 'Written response' }, { value: 'NUMBER', label: 'Number' }, { value: 'YES_NO', label: 'Yes / No' }, { value: 'MULTIPLE_CHOICE', label: 'Multiple choice' }]} />
-        {question.type === 'MULTIPLE_CHOICE' && <div className="checklist-options-editor"><div className="checklist-options-heading"><strong>Answer options</strong><small>Add at least 2 different options; up to 20.</small></div>{question.options.map((option, index) => <div className="checklist-option-row" key={`option-${index}`}><FormField.Input label={`Option ${index + 1}`} value={option} maxLength={100} onChange={(event) => updateOption(index, event.target.value)} placeholder={`Answer option ${index + 1}`} /><button className="delete-question" type="button" aria-label={`Remove option ${index + 1}`} onClick={() => removeOption(index)} disabled={question.options.length <= 2 || saving}><Trash2 size={15} /></button></div>)}<button className="btn btn-secondary btn-sm" type="button" onClick={addOption} disabled={question.options.length >= 20 || saving}><Plus size={14} />Add another option</button></div>}
+        <FormField.Select label="Answer type" value={question.type} onChange={(event) => setQuestionType(event.target.value)} options={[{ value: 'TEXT', label: 'Written response' }, { value: 'NUMBER', label: 'Number' }, { value: 'YES_NO', label: 'Yes / No' }, { value: 'MULTIPLE_CHOICE', label: 'Choose one option' }, { value: 'MULTI_SELECT', label: 'Select all that apply' }]} />
+        {hasChoiceOptions(question.type) && <div className="checklist-options-editor"><div className="checklist-options-heading"><strong>Answer options</strong><small>Add at least 2 different options; up to 20. {question.type === 'MULTI_SELECT' ? 'People answering the question can select more than one.' : 'People answering the question can select one.'}</small></div>{question.options.map((option, index) => <div className="checklist-option-row" key={`option-${index}`}><FormField.Input label={`Option ${index + 1}`} value={option} maxLength={100} onChange={(event) => updateOption(index, event.target.value)} placeholder={`Answer option ${index + 1}`} /><button className="delete-question" type="button" aria-label={`Remove option ${index + 1}`} onClick={() => removeOption(index)} disabled={question.options.length <= 2 || saving}><Trash2 size={15} /></button></div>)}<button className="btn btn-secondary btn-sm" type="button" onClick={addOption} disabled={question.options.length >= 20 || saving}><Plus size={14} />Add another option</button></div>}
         <div className="checklist-editor-actions"><button className="btn btn-secondary btn-sm" onClick={closeEditor} disabled={saving}><X size={14} />Cancel</button><button className="btn btn-primary btn-sm" onClick={saveQuestion} disabled={saving || !canSaveQuestion}><Save size={14} />{saving ? 'Saving…' : editingId ? 'Save changes' : 'Add question'}</button></div>
       </div>}
       {['IREMBO', 'DDIN'].map((section) => {
         const entries = checklist.map((item, index) => ({ item, index })).filter(({ item }) => (item.section || 'DDIN') === section);
         return <div className="checklist-section" key={section}><div className="checklist-section-heading"><div><h3>{section === 'IREMBO' ? 'Section A · IREMBO' : 'Section B · DDIN'}</h3><span>{section === 'IREMBO' ? 'Required questions' : 'Optional questions'}</span></div><strong>{entries.length}</strong></div>
-          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving || showEditor} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving || showEditor} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{(item.type || 'TEXT').replaceAll('_', ' ')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} disabled={saving || showEditor} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label={`Edit ${item.text}`} title="Edit question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => beginEditQuestion(item)}><Pencil size={15} /></button><button className="delete-question" aria-label={`Delete ${item.text}`} title="Delete question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions are currently saved in the shared template.</div>}
+          {entries.length ? <div className="checklist-items">{entries.map(({ item, index }, sectionIndex) => <div className="checklist-item" key={item.id}><div className="checklist-reorder"><button aria-label="Move question up" disabled={sectionIndex === 0 || saving || showEditor} onClick={() => moveQuestion(index, -1)}><ArrowUp size={14} /></button><button aria-label="Move question down" disabled={sectionIndex === entries.length - 1 || saving || showEditor} onClick={() => moveQuestion(index, 1)}><ArrowDown size={14} /></button></div><span className="checklist-order">{String(sectionIndex + 1).padStart(2, '0')}</span><div className="checklist-question"><strong>{item.text}</strong><small>{questionTypeLabel(item.type || 'TEXT')} · {section === 'IREMBO' ? 'Required' : 'Optional'}{item.options?.length ? ` · ${item.options.join(', ')}` : ''}</small></div><select className="input checklist-section-select" aria-label={`Section for ${item.text}`} value={item.section || section} disabled={saving || showEditor} onChange={(event) => changeQuestionSection(item.id, event.target.value)}><option value="IREMBO">Section A · IREMBO</option><option value="DDIN">Section B · DDIN</option></select><button className="delete-question" aria-label={`Edit ${item.text}`} title="Edit question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => beginEditQuestion(item)}><Pencil size={15} /></button><button className="delete-question" aria-label={`Delete ${item.text}`} title="Delete question" disabled={saving || showEditor || hasUnsavedListChanges} onClick={() => setDeleteId(item.id)}><Trash2 size={15} /></button></div>)}</div> : <div className="detail-empty">No {section} questions are currently saved in the shared template.</div>}
         </div>;
       })}
       <div className="checklist-save-row"><span>{checklist.length} configured question{checklist.length === 1 ? '' : 's'}{hasUnsavedListChanges ? ' · unsaved order or section changes' : ' · shared across administrator portals'}</span><button className="btn btn-primary" onClick={saveChecklistOrder} disabled={saving || !hasUnsavedListChanges}><Save size={15} />{saving ? 'Saving…' : 'Save order and sections'}</button></div>

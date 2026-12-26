@@ -1069,7 +1069,7 @@ router.post('/:id/report', authenticateToken, requireRole('ADMIN', 'MANAGER', 'T
       const questions = parseChecklistSchema(questionConfig.value);
       for (const item of questions) {
         const answer = answerFor(item.id);
-        const textAnswer = String(answer ?? '').trim();
+        const textAnswer = Array.isArray(answer) ? answer.join(', ').trim() : String(answer ?? '').trim();
         const required = visit.network === 'IREMBO' && (item.section || 'DDIN') === 'IREMBO';
         if (!textAnswer) {
           if (required) return res.status(400).json({ error: `Answer the required IREMBO question: ${item.text}` });
@@ -1078,6 +1078,9 @@ router.post('/:id/report', authenticateToken, requireRole('ADMIN', 'MANAGER', 'T
         if (item.type === 'NUMBER' && !Number.isFinite(Number(textAnswer))) return res.status(400).json({ error: `Enter a number for: ${item.text}` });
         if (item.type === 'YES_NO' && !['Yes', 'No'].includes(textAnswer)) return res.status(400).json({ error: `Choose Yes or No for: ${item.text}` });
         if (item.type === 'MULTIPLE_CHOICE' && !(item.options || []).includes(textAnswer)) return res.status(400).json({ error: `Choose one of the listed options for: ${item.text}` });
+        if (item.type === 'MULTI_SELECT' && (!Array.isArray(answer) || answer.some((option) => typeof option !== 'string' || !(item.options || []).includes(option)) || new Set(answer).size !== answer.length)) {
+          return res.status(400).json({ error: `Choose one or more listed options for: ${item.text}` });
+        }
         if (item.type === 'TEXT' && typeof answer !== 'string') return res.status(400).json({ error: `Enter a written response for: ${item.text}` });
       }
     }

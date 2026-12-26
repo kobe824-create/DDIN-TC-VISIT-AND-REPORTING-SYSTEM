@@ -17,18 +17,18 @@ function checklistQuestions(config) {
 
 function validateChecklistQuestion(item, order, forcedId) {
   if (!item || typeof item.text !== 'string' || !item.text.trim() || item.text.trim().length > 500
-    || !['TEXT', 'YES_NO', 'MULTIPLE_CHOICE', 'NUMBER'].includes(item.type)) {
+    || !['TEXT', 'YES_NO', 'MULTIPLE_CHOICE', 'MULTI_SELECT', 'NUMBER'].includes(item.type)) {
     return { error: 'Each question needs text (up to 500 characters) and a supported answer type.' };
   }
   const id = forcedId || (typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(item.id) ? item.id : randomUUID());
   const section = String(item.section || 'DDIN').toUpperCase();
   if (!['IREMBO', 'DDIN'].includes(section)) return { error: 'Choose either the IREMBO or DDIN report section.' };
   let options = [];
-  if (item.type === 'MULTIPLE_CHOICE') {
+  if (item.type === 'MULTIPLE_CHOICE' || item.type === 'MULTI_SELECT') {
     options = Array.isArray(item.options) ? item.options.map((option) => String(option).trim()).filter(Boolean) : [];
     if (options.length < 2 || options.length > 20 || options.some((option) => option.length > 100)
       || new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length) {
-      return { error: 'Multiple-choice questions need 2–20 unique options of up to 100 characters each.' };
+      return { error: 'Choice questions need 2–20 unique options of up to 100 characters each.' };
     }
   }
   return {

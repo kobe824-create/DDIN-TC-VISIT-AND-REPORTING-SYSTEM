@@ -62,6 +62,8 @@ const acquireBestLocation = (durationMs = 45000) => new Promise((resolve, reject
 });
 
 const STEPS = ['Select Agent', 'Check In', 'Photo', 'Report', 'Review'];
+const isAnswerEmpty = (answer) => Array.isArray(answer) ? answer.length === 0 : !String(answer ?? '').trim();
+const answerForDisplay = (answer) => Array.isArray(answer) ? answer.join(', ') : answer;
 const isAgentLocationQuestion = (text) => /\bagent\s+(district|sector|cell|village|venue)\s+location\b/i.test(String(text || ''));
 const withoutDuplicateVisitQuestions = (items) => items.filter((item) => !isAgentLocationQuestion(item.text));
 const mapMoolaVisitAgent = (agent, territories = []) => {
@@ -950,7 +952,7 @@ export default function VisitWorkflow() {
 
   const handleSubmitReport = async () => {
     const missingConfiguredRequired = !isMoolaPlus && withoutDuplicateVisitQuestions(checklist)
-      .some((item) => item.section === 'IREMBO' && !String(checklistData[item.id] ?? '').trim());
+      .some((item) => item.section === 'IREMBO' && isAnswerEmpty(checklistData[item.id]));
     if (missingConfiguredRequired) {
       setError('Complete every required question configured by an administrator before submitting.');
       return;
@@ -959,7 +961,7 @@ export default function VisitWorkflow() {
     setReportLoading(true);
     try {
       const configuredAnswers = Object.fromEntries(withoutDuplicateVisitQuestions(checklist)
-        .filter((item) => String(checklistData[item.id] ?? '').trim() !== '')
+        .filter((item) => !isAnswerEmpty(checklistData[item.id]))
         .map((item) => [item.id, { question: item.text, answer: checklistData[item.id] }]));
       const reportPayload = {
         checklistData: configuredAnswers,
@@ -976,7 +978,7 @@ export default function VisitWorkflow() {
     } catch (err) {
       if (!err.response && !navigator.onLine) {
         const configuredAnswers = Object.fromEntries(withoutDuplicateVisitQuestions(checklist)
-          .filter((item) => String(checklistData[item.id] ?? '').trim() !== '')
+          .filter((item) => !isAnswerEmpty(checklistData[item.id]))
           .map((item) => [item.id, { question: item.text, answer: checklistData[item.id] }]));
         const reportPayload = savedReportPayload || {
           checklistData: configuredAnswers,
@@ -1478,6 +1480,17 @@ export default function VisitWorkflow() {
                       <select className="input" value={checklistData[item.id] || ''} onChange={(event) => setChecklistData((current) => ({ ...current, [item.id]: event.target.value }))} required={!isMoolaPlus && section === 'IREMBO'}>
                         <option value="">Select an answer</option>{(item.options || []).map((option) => <option key={option} value={option}>{option}</option>)}
                       </select>
+                    ) : item.type === 'MULTI_SELECT' ? (
+                      <div className="visit-multi-select-options" role="group" aria-label={item.text} aria-required={!isMoolaPlus && section === 'IREMBO'}>
+                        {(item.options || []).map((option) => {
+                          const selected = Array.isArray(checklistData[item.id]) ? checklistData[item.id] : [];
+                          return <label className={`visit-multi-select-option${selected.includes(option) ? ' is-selected' : ''}`} key={option}><input type="checkbox" checked={selected.includes(option)} onChange={(event) => setChecklistData((current) => {
+                            const existing = Array.isArray(current[item.id]) ? current[item.id] : [];
+                            const next = event.target.checked ? [...existing, option] : existing.filter((value) => value !== option);
+                            return { ...current, [item.id]: next };
+                          })} /><span>{option}</span></label>;
+                        })}
+                      </div>
                     ) : (
                       <textarea className="input" rows={2} value={checklistData[item.id] || ''} onChange={(event) => setChecklistData((current) => ({ ...current, [item.id]: event.target.value }))} required={!isMoolaPlus && section === 'IREMBO'} />
                     )}
@@ -1490,7 +1503,7 @@ export default function VisitWorkflow() {
 
           <button
             onClick={handleSubmitReport}
-            disabled={reportLoading || (!isMoolaPlus && checklist.some((item) => item.section === 'IREMBO' && !String(checklistData[item.id] ?? '').trim()))}
+            disabled={reportLoading || (!isMoolaPlus && checklist.some((item) => item.section === 'IREMBO' && isAnswerEmpty(checklistData[item.id])))}
             className="w-full bg-[#202a4e] hover:bg-[#17213d] text-white py-3 rounded-md font-semibold flex items-center justify-center disabled:opacity-50"
           >
             {reportLoading ? 'Submitting...' : 'Submit Report'}
@@ -1516,7 +1529,7 @@ export default function VisitWorkflow() {
             </div>
             <div className="space-y-2 border-b pb-3">
               <span className="text-gray-600 block">Visit report</span>
-              {withoutDuplicateVisitQuestions(checklist).filter((item) => String(checklistData[item.id] ?? '').trim()).map((item) => <div className="flex justify-between gap-4" key={item.id}><span>{item.text}</span><span className="font-medium">{checklistData[item.id]}</span></div>)}
+              {withoutDuplicateVisitQuestions(checklist).filter((item) => !isAnswerEmpty(checklistData[item.id])).map((item) => <div className="flex justify-between gap-4" key={item.id}><span>{item.text}</span><span className="font-medium">{answerForDisplay(checklistData[item.id])}</span></div>)}
             </div>
             
             <div>

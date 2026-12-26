@@ -502,7 +502,7 @@ router.get('/champions', wrap(async (req, res) => {
     orderBy: { createdAt: 'desc' },
     include: {
       tc: { select: { id: true, firstName: true, lastName: true, email: true } },
-      champion: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, isActive: true } },
+      champion: { select: { id: true, username: true, firstName: true, lastName: true, email: true, phoneNumber: true, isActive: true } },
       territory: { select: { id: true, name: true, type: true } },
     },
   });
@@ -570,6 +570,53 @@ router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
     return res.status(201).json({ champion, assignment, accountCreated: true, emailSent: emailResult.sent, emailIssue: emailResult.sent ? null : emailResult.reason, temporaryPassword, expiresAt: expiresAt.toISOString() });
   }
   res.status(200).json({ champion, assignment, accountCreated: false, emailSent: false });
+}));
+
+router.post('/champions/:assignmentId/reset-credentials', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
+  const assignment = await prisma.phoneChampionAssignment.findUnique({
+    where: { id: req.params.assignmentId },
+    include: { champion: { select: { id: true, username: true, email: true, firstName: true, role: true, isActive: true } } },
+  });
+  if (!assignment || !assignment.isActive) throw httpError(404, 'Active Champion assignment not found.');
+  if (req.user.role === 'TC' && assignment.tcId !== req.user.id) throw httpError(403, 'You can only reset credentials for Champions assigned to you.');
+  if (!assignment.champion.isActive || assignment.champion.role !== 'PHONE_CHAMPION') throw httpError(409, 'This Champion account is inactive or unavailable.');
+
+  const temporaryPassword = crypto.randomBytes(18).toString('base64url');
+  const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: assignment.champion.id },
+      data: {
+        passwordHash,
+        mustChangePassword: true,
+        passwordResetExpiresAt: expiresAt,
+        tokenVersion: { increment: 1 },
+      },
+    });
+    await writeAudit(tx, {
+      actorId: req.user.id,
+      action: 'PHONE_CHAMPION_CREDENTIALS_RESET',
+      resourceType: 'User',
+      resourceId: assignment.champion.id,
+      after: { role: 'PHONE_CHAMPION', assignmentId: assignment.id, temporaryPasswordExpiresAt: expiresAt.toISOString() },
+    });
+  });
+
+  const emailResult = await sendAccountSetupEmail({
+    to: assignment.champion.email,
+    firstName: assignment.champion.firstName,
+    username: assignment.champion.username,
+    temporaryPassword,
+    expiresAt,
+  });
+  res.json({
+    champion: { id: assignment.champion.id, username: assignment.champion.username, email: assignment.champion.email },
+    temporaryPassword,
+    expiresAt: expiresAt.toISOString(),
+    emailSent: emailResult.sent,
+    emailIssue: emailResult.sent ? null : emailResult.reason,
+  });
 }));
 
 router.post('/champions/:assignmentId/deactivate', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {
