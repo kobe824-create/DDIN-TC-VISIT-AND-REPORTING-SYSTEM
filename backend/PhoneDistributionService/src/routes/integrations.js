@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const prisma = require('../utils/prisma');
 const { resolveDdinAgentId } = require('../utils/ddinAgentDirectory');
 
@@ -148,7 +149,14 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   }
 
   const priorAttempt = await prisma.phoneSaleNotification.findUnique({ where: { notificationId_attempt: { notificationId, attempt } } });
-  if (priorAttempt) return res.json({ accepted: priorAttempt.status === 'PROCESSED' || priorAttempt.status === 'DUPLICATE', duplicate: true, notificationId, attempt, phoneId: priorAttempt.phoneId, status: priorAttempt.status });
+  if (priorAttempt) {
+    if (!['REJECTED', 'RECEIVED'].includes(priorAttempt.status)) {
+      return res.json({ accepted: priorAttempt.status === 'PROCESSED' || priorAttempt.status === 'DUPLICATE', duplicate: true, notificationId, attempt, phoneId: priorAttempt.phoneId, status: priorAttempt.status });
+    }
+    if (!isDeepStrictEqual(priorAttempt.rawPayload, payload)) {
+      return res.status(409).json({ accepted: false, duplicate: true, notificationId, attempt, status: priorAttempt.status, error: 'This attempt was already received with different details. Send corrected details using the next attempt number.' });
+    }
+  }
 
   let agentId = null;
   let resolution;
@@ -160,14 +168,30 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     return res.status(503).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'RETRY', error: 'Could not verify the agent against the DDIN agent list. Retry this notification shortly.' });
   }
 
-  let notification;
+  let notification = priorAttempt;
+  if (!agentId) {
+    const rejectedData = { agentId: null, agentCode, agentName, agentUsername, status: 'REJECTED', errorMessage: resolution.reason.slice(0, 1000), rawPayload: payload };
+    if (notification) {
+      await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: rejectedData });
+    } else {
+      notification = await prisma.phoneSaleNotification.create({ data: {
+        notificationId, attempt, ...rejectedData, customerFirstName, customerLastName, customerMsisdn,
+        saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
+        storeName, storeAddress, repName,
+      } });
+    }
+    return res.status(422).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: resolution.reason });
+  }
+
+  const notificationData = {
+    agentId, agentCode, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn,
+    saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
+    storeName, storeAddress, repName, rawPayload: payload, status: 'RECEIVED', errorMessage: null, phoneId: null, processedAt: null,
+  };
   try {
-    notification = await prisma.phoneSaleNotification.create({ data: {
-      notificationId, attempt, agentId, agentCode, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn,
-      saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
-      storeName, storeAddress, repName, rawPayload: payload,
-      ...(!agentId ? { status: 'REJECTED', errorMessage: resolution.reason.slice(0, 1000) } : {}),
-    } });
+    notification = notification
+      ? await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: notificationData })
+      : await prisma.phoneSaleNotification.create({ data: { notificationId, attempt, ...notificationData } });
   } catch (error) {
     if (error.code === 'P2002') {
       const duplicateAttempt = await prisma.phoneSaleNotification.findUnique({ where: { notificationId_attempt: { notificationId, attempt } } });
@@ -176,16 +200,22 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     throw error;
   }
 
-  if (!agentId) {
-    return res.status(422).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: resolution.reason });
-  }
-
   const earlierAttempt = await prisma.phoneSaleNotification.findFirst({
     where: { notificationId, NOT: { id: notification.id } },
     orderBy: { attempt: 'desc' },
-    select: { saleId: true, imei: true, agentCode: true, agentName: true },
+    select: { saleId: true, imei: true, agentId: true, agentCode: true, agentName: true, agentUsername: true },
   });
-  if (earlierAttempt && (earlierAttempt.saleId !== saleId || earlierAttempt.imei !== imei || earlierAttempt.agentCode !== agentCode || earlierAttempt.agentName !== agentName)) {
+  let earlierAgentId = null;
+  if (earlierAttempt) {
+    try {
+      earlierAgentId = (await resolveDdinAgentId({ agentCode: earlierAttempt.agentCode, agentName: earlierAttempt.agentName, agentUsername: earlierAttempt.agentUsername })).id;
+    } catch {
+      earlierAgentId = null;
+    }
+  }
+  const sameLegacyAgent = earlierAttempt && earlierAttempt.agentCode === agentCode
+    && earlierAttempt.agentName.trim().toLocaleLowerCase().replace(/\s+/g, ' ') === agentName.toLocaleLowerCase().replace(/\s+/g, ' ');
+  if (earlierAttempt && (earlierAttempt.saleId !== saleId || earlierAttempt.imei !== imei || (earlierAgentId ? earlierAgentId !== agentId : !sameLegacyAgent))) {
     await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'A retry must preserve the original notification, agent and phone details.' } });
     return res.status(409).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: 'A retry must preserve the original notification, agent and phone details.' });
   }
