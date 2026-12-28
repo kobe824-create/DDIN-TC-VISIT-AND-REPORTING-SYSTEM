@@ -449,7 +449,8 @@ router.get('/agents', wrap(async (req, res) => {
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
   const search = cleanText(req.query.search, 120);
-  const roster = await fetchEligibleMoolaAgents(req, { page, limit, ...(search ? { search } : {}) });
+  const sort = ['stock-asc', 'stock-desc'].includes(String(req.query.sort || '').toLowerCase()) ? String(req.query.sort).toLowerCase() : 'name';
+  const roster = await fetchEligibleMoolaAgents(req, { page, limit, sort, ...(search ? { search } : {}) });
   const rosterAgents = Array.isArray(roster.data) ? roster.data : [];
   await Promise.all(rosterAgents.map((agent) => cacheMoolaAgent(prisma, agent)));
   const agentIds = rosterAgents.map((agent) => String(agent.id));
@@ -473,6 +474,8 @@ router.get('/agents', wrap(async (req, res) => {
   res.json({
     data: rosterAgents.map((agent) => ({
       id: String(agent.id),
+      externalAgentId: String(agent.id),
+      agentCode: String(agent.loginName || ''),
       agentId: String(agent.loginName || agent.id),
       name: agent.name,
       loginName: agent.loginName,
@@ -506,7 +509,14 @@ router.get('/champions', wrap(async (req, res) => {
       territory: { select: { id: true, name: true, type: true } },
     },
   });
-  res.json({ data: assignments });
+  const championIds = [...new Set(assignments.map((item) => item.championId))];
+  const counts = championIds.length ? await prisma.phone.groupBy({
+    by: ['holderUserId'],
+    where: { holderUserId: { in: championIds }, status: 'ASSIGNED' },
+    _count: { _all: true },
+  }) : [];
+  const phoneCounts = new Map(counts.map((row) => [row.holderUserId, row._count._all]));
+  res.json({ data: assignments.map((item) => ({ ...item, phoneCount: phoneCounts.get(item.championId) || 0 })) });
 }));
 
 router.post('/champions', requireRole('ADMIN', 'TC'), wrap(async (req, res) => {

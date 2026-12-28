@@ -41,6 +41,11 @@
 .phone-search .input { padding-left: 37px; }
 .phone-date { display: grid; gap: 4px; color: #77829a; font-size: 11px; font-weight: 650; }
 .phone-result-count { align-self: center; color: #6b7690; font-size: 12px; }
+.phone-agent-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-bottom: 12px; }
+.phone-agent-toolbar .phone-search { flex: 1 1 260px; min-width: 180px; }
+.phone-sort-select { width: auto; min-width: 145px; }
+.phone-sort-control { display: inline-flex; align-items: center; gap: 7px; color: #6b7690; font-size: 11px; }
+.phone-sort-control .input { min-width: 140px; }
 .phone-transfer-compose { display: grid; grid-template-columns: minmax(0, .75fr) minmax(0, 1.5fr); align-items: center; gap: 18px; padding: 18px; border-color: #d9d2ee; background: #fbfaff; }
 .phone-transfer-compose h2 { margin: 4px 0; font-size: 17px; }
 .phone-transfer-compose p { margin: 0; color: #748097; font-size: 12px; line-height: 1.5; }

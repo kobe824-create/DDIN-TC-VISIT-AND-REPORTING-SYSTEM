@@ -44,16 +44,24 @@ function codeFields(row) {
     .filter(Boolean);
 }
 
-async function resolveDdinAgentId({ agentCode, agentName, agentUsername }) {
+async function resolveDdinAgentId({ agentId, agentCode, agentName, agentUsername }) {
   const rows = await fetchAgentRows();
+  const targetId = String(agentId || '').trim();
+  if (targetId) {
+    const idMatches = rows.filter((row) => String(row.id).trim() === targetId);
+    if (idMatches.length === 1) return { id: String(idMatches[0].id), matchedBy: 'id', agent: idMatches[0] };
+    if (idMatches.length > 1) return { id: null, reason: 'The agent ID matches more than one DDIN agent.' };
+    return { id: null, reason: 'No DDIN agent matches the supplied agent ID.' };
+  }
+
   const suppliedCodes = new Set([normalize(agentCode), normalize(agentUsername)].filter(Boolean));
   const codeMatches = rows.filter((row) => codeFields(row).some((value) => suppliedCodes.has(value)));
-  if (codeMatches.length === 1) return { id: String(codeMatches[0].id), matchedBy: 'code' };
+  if (codeMatches.length === 1) return { id: String(codeMatches[0].id), matchedBy: 'code', agent: codeMatches[0] };
   if (codeMatches.length > 1) return { id: null, reason: 'The agent code matches more than one DDIN agent.' };
 
   const targetName = normalize(agentName);
   const nameMatches = rows.filter((row) => normalize(row.name) === targetName);
-  if (nameMatches.length === 1) return { id: String(nameMatches[0].id), matchedBy: 'name' };
+  if (nameMatches.length === 1) return { id: String(nameMatches[0].id), matchedBy: 'name', agent: nameMatches[0] };
   if (!nameMatches.length) return { id: null, reason: 'No DDIN agent matches the notification agent name.' };
   return { id: null, reason: 'The notification agent name matches more than one DDIN agent.' };
 }

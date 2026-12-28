@@ -37,6 +37,43 @@ function integrationAudit(tx, data) {
   } });
 }
 
+function normalizeAgentName(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
+function normalizeAgentPhone(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.startsWith('250')) digits = digits.slice(3);
+  if (digits.startsWith('0')) digits = digits.slice(1);
+  return digits;
+}
+
+function normalizeArea(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
+function matchesLegacyMoolaHolder(phone, moolaAgent, directoryAgent, notificationName) {
+  const localHolder = phone.holderAgent;
+  if (!localHolder || phone.holderUserId || phone.holderMoolaAgentId || !phone.holderAgentId) return false;
+  if (localHolder.status !== 'ACTIVE' || localHolder.isOnHold || moolaAgent?.isOnHold) return false;
+
+  const externalName = moolaAgent?.name || directoryAgent?.name || notificationName;
+  const localName = normalizeAgentName(localHolder.name);
+  if (!localName || localName !== normalizeAgentName(externalName) || localName !== normalizeAgentName(notificationName)) return false;
+
+  const externalPhone = normalizeAgentPhone(moolaAgent?.phoneNumber || directoryAgent?.phoneNumber || directoryAgent?.phone || directoryAgent?.msisdn);
+  const localPhone = normalizeAgentPhone(localHolder.phoneNumber);
+  if (!externalPhone || !localPhone || externalPhone !== localPhone) return false;
+
+  const externalDistrict = normalizeArea(moolaAgent?.district || directoryAgent?.district || directoryAgent?.districtName);
+  const localDistrict = normalizeArea(localHolder.territory?.name);
+  if (externalDistrict && localDistrict && externalDistrict !== localDistrict) return false;
+  const externalSector = normalizeArea(moolaAgent?.sector || directoryAgent?.sector || directoryAgent?.sectorName);
+  const localSector = normalizeArea(localHolder.sector?.name);
+  if (externalSector && localSector && externalSector !== localSector) return false;
+  return true;
+}
+
 router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
   const eventId = String(req.body.eventId || '').trim();
   const serialNumber = String(req.body.serialNumber || '').trim().replace(/\s+/g, '').toUpperCase();
@@ -124,7 +161,9 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   const agent = payload.agent || {};
   const customer = payload.customer || {};
   const sale = payload.sale || {};
-  const agentCode = String(agent.agentCode ?? agent.code ?? agent.id ?? '').trim();
+  const reportedAgentId = String(agent.id ?? agent.agentId ?? '').trim();
+  const explicitAgentCode = String(agent.agentCode ?? agent.code ?? '').trim();
+  const agentCode = explicitAgentCode || reportedAgentId;
   const agentName = String(agent.name ?? '').trim();
   const agentUsername = String(agent.username ?? '').trim();
   const customerFirstName = String(customer.firstName ?? '').trim();
@@ -141,7 +180,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   const storeAddress = String(sale.storeAddress ?? '').trim();
   const repName = String(sale.repName ?? '').trim();
   const textFields = [notificationId, agentCode, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn, saleId, deviceName, imei, loanTitle, storeName, storeAddress, repName];
-  if (textFields.some((value) => !value) || notificationId.length > 180 || agentCode.length > 180 || agentName.length > 200 || agentUsername.length > 180 || customerFirstName.length > 160 || customerLastName.length > 160 || customerMsisdn.length > 60 || saleId.length > 160 || deviceName.length > 180 || !/^\d{15}$/.test(imei) || loanTitle.length > 180 || storeName.length > 180 || storeAddress.length > 500 || repName.length > 200) {
+  if (textFields.some((value) => !value) || reportedAgentId.length > 180 || notificationId.length > 180 || agentCode.length > 180 || agentName.length > 200 || agentUsername.length > 180 || customerFirstName.length > 160 || customerLastName.length > 160 || customerMsisdn.length > 60 || saleId.length > 160 || deviceName.length > 180 || !/^\d{15}$/.test(imei) || loanTitle.length > 180 || storeName.length > 180 || storeAddress.length > 500 || repName.length > 200) {
     return res.status(400).json({ error: 'Provide all notification, agent, customer and sale fields with valid lengths; sale.imei must contain 15 digits.' });
   }
   if (!Number.isSafeInteger(attempt) || attempt < 1 || !onboardDate || Number.isNaN(onboardDate.getTime()) || sale.downPayment === undefined || sale.downPayment === null || sale.downPayment === '' || !Number.isFinite(downPayment) || downPayment < 0 || sale.loanAmount === undefined || sale.loanAmount === null || sale.loanAmount === '' || !Number.isFinite(loanAmount) || loanAmount < 0 || downPayment > 999999999999.99 || loanAmount > 999999999999.99) {
@@ -161,7 +200,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   let agentId = null;
   let resolution;
   try {
-    resolution = await resolveDdinAgentId({ agentCode, agentName, agentUsername });
+    resolution = await resolveDdinAgentId({ agentId: reportedAgentId, agentCode: explicitAgentCode, agentName, agentUsername });
     agentId = resolution.id;
   } catch (error) {
     console.error('DDIN sale agent lookup failed:', error.name || 'Error');
@@ -208,7 +247,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   let earlierAgentId = null;
   if (earlierAttempt) {
     try {
-      earlierAgentId = (await resolveDdinAgentId({ agentCode: earlierAttempt.agentCode, agentName: earlierAttempt.agentName, agentUsername: earlierAttempt.agentUsername })).id;
+      earlierAgentId = (await resolveDdinAgentId({ agentId: earlierAttempt.agentId, agentCode: earlierAttempt.agentCode, agentName: earlierAttempt.agentName, agentUsername: earlierAttempt.agentUsername })).id;
     } catch {
       earlierAgentId = null;
     }
@@ -224,7 +263,10 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: message.slice(0, 1000) } });
     return res.status(status).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: message });
   };
-  const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, select: { id: true, status: true, pendingTransferId: true, holderMoolaAgentId: true } });
+  const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, select: {
+    id: true, status: true, pendingTransferId: true, holderUserId: true, holderAgentId: true, holderMoolaAgentId: true,
+    holderAgent: { select: { id: true, agentId: true, name: true, phoneNumber: true, status: true, isOnHold: true, territory: { select: { name: true } }, sector: { select: { name: true } } } },
+  } });
   if (!phone) return reject(404, 'No registered phone matches sale.imei.');
   const externalEventId = `moola-sale:${saleId}`;
   const previousSale = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
@@ -233,7 +275,10 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
     return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
   }
-  if (phone.status !== 'ASSIGNED' || phone.pendingTransferId || phone.holderMoolaAgentId !== agentId) {
+  const moolaAgent = await prisma.phoneMoolaAgent.findUnique({ where: { externalAgentId: agentId }, select: { name: true, phoneNumber: true, district: true, sector: true, isOnHold: true } });
+  const directMoolaHolder = phone.holderMoolaAgentId === agentId && !phone.holderUserId && !phone.holderAgentId;
+  const legacyMoolaHolder = matchesLegacyMoolaHolder(phone, moolaAgent, resolution.agent, agentName);
+  if (phone.status !== 'ASSIGNED' || phone.pendingTransferId || (!directMoolaHolder && !legacyMoolaHolder)) {
     return reject(409, 'This phone is not currently assigned to the Moola Plus agent in this notification.');
   }
   try {
@@ -247,11 +292,11 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
         await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
         return { duplicate: true };
       }
-      const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderMoolaAgentId: agentId, holderUserId: null, holderAgentId: null }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } });
+      const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } });
       if (claimed.count !== 1) throw Object.assign(new Error('The phone assignment changed while this sale was being processed.'), { status: 409 });
       await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
-      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromMoolaAgentId: agentId, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
-      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderMoolaAgentId: agentId }, after: { status: 'SOLD', holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
+      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromAgentId: legacyMoolaHolder ? phone.holderAgentId : null, fromMoolaAgentId: directMoolaHolder ? agentId : null, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
+      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy: legacyMoolaHolder ? 'verified-legacy-agent-name-phone-territory' : 'moola-plus-id', customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
       await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
       return { processed: true };
     }, { maxWait: 10000, timeout: 30000 });

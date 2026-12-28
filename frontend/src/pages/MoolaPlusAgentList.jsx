@@ -80,7 +80,7 @@ export default function MoolaPlusAgentList() {
   const lastResult = Math.min(page * pageSize, total);
   const exportParams = { ...(search.trim() ? { search: search.trim() } : {}), ...(status ? { status } : {}), ...territoryFilters };
   const exportColumns = [
-    { label: 'Agent', value: (agent) => agent.name }, { label: 'Login', value: (agent) => agent.loginName },
+    { label: 'Agent', value: (agent) => agent.name }, { label: 'Agent ID', value: (agent) => agent.id }, { label: 'Agent code / login', value: (agent) => agent.loginName },
     { label: 'Phone', value: (agent) => agent.phone }, { label: 'Activity status', value: (agent) => agent.activityStatus },
     { label: 'Reported transactions', value: (agent) => agent.reportedDepositCount }, { label: 'Province', value: (agent) => agent.province },
     { label: 'District', value: (agent) => agent.district }, { label: 'Sector', value: (agent) => agent.sector },
@@ -100,7 +100,7 @@ export default function MoolaPlusAgentList() {
     {fetchedAt && <p className="moola-sync-note">{stale ? 'Showing cached registry data' : 'DDIN registry'} · Last synchronized {formatDate(fetchedAt)}.</p>}
 
     <section className="agent-filter-bar surface-card" aria-label="Filter Moola Plus agents">
-      <label className="visit-search agent-search-field"><Search size={16} aria-hidden="true" /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, login or business" aria-label="Search Moola Plus agents" /></label>
+      <label className="visit-search agent-search-field"><Search size={16} aria-hidden="true" /><input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search name, agent ID, code or login" aria-label="Search Moola Plus agents by name, ID or code" /></label>
       <select className="input agent-status-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} aria-label="Filter by activity status"><option value="">All activity statuses</option>{activityStatuses.map(({ name }) => <option key={name} value={name}>{name}</option>)}</select>
       <label className="agent-page-size-control"><span>Rows</span><select className="input" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} aria-label="Rows per page"><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label>
       <span className="agent-result-count">{total.toLocaleString()} agents</span>
@@ -112,7 +112,7 @@ export default function MoolaPlusAgentList() {
     {loading ? <LoadingState message="Loading Moola Plus agents…" /> : !error && <section className="surface-card agent-table-card moola-agent-table-card">
       {agents.length ? <>
         <div className="table-scroll"><table className="data-table agent-table moola-agent-table"><thead><tr><th>Agent</th><th>Activity status</th><th>Reported transactions</th><th>Province · District</th><th>Sector · Cell · Village</th><th>Business category</th><th>Registered</th>{agents.some((agent) => agent.totalDeposited != null) && <th>Total deposited</th>}{canAdminMove && <th>Admin actions</th>}</tr></thead><tbody>{agents.map((agent) => <tr key={agent.id} onClick={() => navigate(`/moola-plus/agents/${encodeURIComponent(agent.id)}`)} tabIndex="0" onKeyDown={(event) => event.target === event.currentTarget && event.key === 'Enter' && navigate(`/moola-plus/agents/${encodeURIComponent(agent.id)}`)}>
-          <td><div className="table-person"><span className="table-avatar">{(agent.name || 'A').slice(0, 1).toUpperCase()}</span><span><strong>{agent.name}</strong><small>{agent.loginName}</small>{agent.phone && <a className="agent-phone-link" href={`tel:${agent.phone.replace(/[^\d+]/g, '')}`} onClick={(event) => event.stopPropagation()}>{agent.phone}</a>}</span></div></td>
+          <td><div className="table-person"><span className="table-avatar">{(agent.name || 'A').slice(0, 1).toUpperCase()}</span><span><strong>{agent.name}</strong><small>ID: {agent.id} · Code/login: {agent.loginName || '—'}</small>{agent.phone && <a className="agent-phone-link" href={`tel:${agent.phone.replace(/[^\d+]/g, '')}`} onClick={(event) => event.stopPropagation()}>{agent.phone}</a>}</span></div></td>
           <td><span className={`moola-status-pill status-${agent.activityStatus.toLowerCase()}`}><i />{agent.activityStatus}</span></td>
           <td><strong>{Number(agent.reportedDepositCount || 0).toLocaleString()}</strong></td>
           <td>{[agent.province, agent.district].filter(Boolean).join(' · ') || '—'}</td>

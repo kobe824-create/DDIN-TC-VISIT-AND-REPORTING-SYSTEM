@@ -1454,7 +1454,7 @@ router.get('/moola-plus/agents', authenticateToken, requireRole('ADMIN', 'MANAGE
       if (requestedAgentIds.size && !requestedAgentIds.has(String(agent.id))) return false;
       if (status && agent.activityStatus.toLocaleLowerCase() !== status) return false;
       if (!search) return true;
-      return [agent.name, agent.loginName, agent.district, agent.sector, agent.businessType, agent.agentCategory]
+      return [agent.id, agent.name, agent.loginName, agent.district, agent.sector, agent.businessType, agent.agentCategory]
         .some((value) => String(value || '').toLocaleLowerCase().includes(search));
     });
     const withFilters = sortNetworkAgents(filtered, req.query);
@@ -1527,7 +1527,23 @@ router.get('/moola-plus/phone-agents', authenticateToken, requireRole('ADMIN', '
     if (search) agents = agents.filter((agent) => [agent.id, agent.name, agent.loginName, agent.phone, agent.district, agent.sector]
       .some((value) => String(value || '').toLocaleLowerCase().includes(search)));
 
-    agents.sort((left, right) => String(left.name || left.loginName).localeCompare(String(right.name || right.loginName)));
+    const sort = String(req.query.sort || 'name').toLowerCase();
+    if (sort === 'stock-asc' || sort === 'stock-desc') {
+      const agentIds = agents.map((agent) => String(agent.id));
+      const rows = agentIds.length ? await prisma.phone.groupBy({
+        by: ['holderMoolaAgentId'],
+        where: { holderMoolaAgentId: { in: agentIds }, status: 'ASSIGNED' },
+        _count: { _all: true },
+      }) : [];
+      const stockByAgent = new Map(rows.map((row) => [row.holderMoolaAgentId, row._count._all]));
+      agents.sort((left, right) => {
+        const stockDifference = (stockByAgent.get(String(left.id)) || 0) - (stockByAgent.get(String(right.id)) || 0);
+        return (sort === 'stock-desc' ? -stockDifference : stockDifference)
+          || String(left.name || left.loginName).localeCompare(String(right.name || right.loginName));
+      });
+    } else {
+      agents.sort((left, right) => String(left.name || left.loginName).localeCompare(String(right.name || right.loginName)));
+    }
     const requestedPage = Number.parseInt(req.query.page, 10);
     const requestedLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
