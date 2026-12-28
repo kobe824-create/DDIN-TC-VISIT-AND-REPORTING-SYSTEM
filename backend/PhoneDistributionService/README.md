@@ -128,7 +128,7 @@ Signature input is the exact string `<timestamp-header>.<raw-request-body>`, sig
 }
 ```
 
-The service stores each valid request in `PhoneSaleNotification`, including the customer and loan fields. It verifies that `sale.imei` belongs to an assigned phone held by the exact Moola Plus `agent.id`. The reported username is retained as notification information and does not determine agent identity or ownership. On success it atomically records a `PhoneSaleEvent`, writes the phone movement and audit entry, changes status to `SOLD`, and clears every holder field. Unknown phones, mismatched agent IDs, and conflicting sale IDs are stored with `REJECTED` status and an error message so the sender can correct or retry them. A successful first delivery returns `201` with `status: "PROCESSED"`; a completed repeat returns `200` with `duplicate: true`.
+The incoming `agent.id` is treated as the partner’s agent code and retained in `PhoneSaleNotification.agentCode`. The service resolves the actual DDIN agent ID from `agent.name` against `DDIN_AGENT_ID_LOOKUP_URL` (using an exact code field if the endpoint provides one), stores that ID separately in `agentId`, then verifies that `sale.imei` belongs to an assigned phone held by that exact Moola Plus agent ID. It never uses the incoming code as the stock owner ID. If the lookup endpoint is temporarily unavailable, the service returns `503` so the sender can retry the same attempt; an unknown or ambiguous agent is stored as `REJECTED` with no agent ID. On success it atomically records a `PhoneSaleEvent`, writes the phone movement and audit entry, changes status to `SOLD`, and clears every holder field. Unknown phones, mismatched IDs, and conflicting sale IDs are stored with `REJECTED` status and an error message so the sender can correct or retry them. A successful first delivery returns `201` with `status: "PROCESSED"`; a completed repeat returns `200` with `duplicate: true`.
 
 ### Outgoing Agent stock query
 
@@ -143,6 +143,8 @@ Compose variables:
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `PHONE_AGENT_ALLOCATION_LIMIT` | Maximum current phones per Agent | `3` |
+| `DDIN_AGENT_ID_LOOKUP_URL` | DDIN endpoint used to resolve incoming agent codes/names to real agent IDs | `https://core-api.ddin.rw/v1/agency/thirdpartyagency/services/ddin/agents/list` |
+| `DDIN_AGENT_ID_CACHE_MS` | How long the resolved DDIN agent list is cached in memory | `300000` |
 | `PHONE_SALES_WEBHOOK_SECRET` | HMAC secret for incoming sales events | unset (sales route returns `503`) |
 | `PHONE_STOCK_API_TOKEN` | Bearer token for outgoing Agent stock queries | unset (stock route returns `503`) |
 | `PHONE_IMAGE_DIR` | Phone model image storage directory | `/phone-images` in Compose |

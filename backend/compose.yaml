@@ -161,6 +161,8 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       PHONE_SALES_WEBHOOK_SECRET: ${PHONE_SALES_WEBHOOK_SECRET:-}
       PHONE_STOCK_API_TOKEN: ${PHONE_STOCK_API_TOKEN:-}
+      DDIN_AGENT_ID_LOOKUP_URL: ${DDIN_AGENT_ID_LOOKUP_URL:-https://core-api.ddin.rw/v1/agency/thirdpartyagency/services/ddin/agents/list}
+      DDIN_AGENT_ID_CACHE_MS: ${DDIN_AGENT_ID_CACHE_MS:-300000}
       PHONE_IMAGE_DIR: /phone-images
       PORT: 3005
     restart: unless-stopped

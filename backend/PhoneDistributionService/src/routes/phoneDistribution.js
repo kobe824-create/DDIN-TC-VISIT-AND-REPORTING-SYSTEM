@@ -1002,6 +1002,7 @@ router.get('/sale-notifications', requireRole('ADMIN'), wrap(async (req, res) =>
   if (search) where.OR = [
     { notificationId: { contains: search, mode: 'insensitive' } },
     { agentId: { contains: search, mode: 'insensitive' } },
+    { agentCode: { contains: search, mode: 'insensitive' } },
     { agentName: { contains: search, mode: 'insensitive' } },
     { agentUsername: { contains: search, mode: 'insensitive' } },
     { customerMsisdn: { contains: search, mode: 'insensitive' } },
@@ -1016,7 +1017,7 @@ router.get('/sale-notifications', requireRole('ADMIN'), wrap(async (req, res) =>
       skip: (page - 1) * limit,
       take: limit,
       select: {
-        id: true, notificationId: true, attempt: true, agentId: true, agentName: true, agentUsername: true,
+        id: true, notificationId: true, attempt: true, agentId: true, agentCode: true, agentName: true, agentUsername: true,
         customerFirstName: true, customerLastName: true, customerMsisdn: true, saleId: true, onboardDate: true,
         deviceName: true, imei: true, loanTitle: true, downPayment: true, loanAmount: true,
         storeName: true, storeAddress: true, repName: true, status: true, phoneId: true, errorMessage: true,

@@ -820,7 +820,8 @@ model PhoneSaleNotification {
   id                String                      @id @default(uuid()) @db.Uuid
   notificationId    String                      @db.VarChar(180)
   attempt           Int
-  agentId           String                      @db.VarChar(180)
+  agentId           String?                     @db.VarChar(180)
+  agentCode         String                      @db.VarChar(180)
   agentName         String                      @db.VarChar(200)
   agentUsername     String                      @db.VarChar(180)
   customerFirstName String                      @db.VarChar(160)
