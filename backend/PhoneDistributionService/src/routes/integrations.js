@@ -279,6 +279,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     }
     throw error;
   }
+  req.phoneSaleNotificationRecordId = notification.id;
 
   const earlierAttempt = await prisma.phoneSaleNotification.findFirst({
     where: { notificationId, NOT: { id: notification.id } },

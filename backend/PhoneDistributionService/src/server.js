@@ -34,9 +34,23 @@ app.get('/ready', async (_req, res) => {
 app.use('/api/v1/phone-distribution/images', express.static(imageDir, { fallthrough: false, maxAge: '1d', index: false }));
 app.use('/api/v1/phone-distribution/integrations/v1', integrations);
 app.use('/api/v1/phone-distribution', router);
-app.use((error, _req, res, _next) => {
+app.use(async (error, req, res, _next) => {
   if (res.headersSent) return;
   if (error?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Phone model images must be 5 MB or smaller.' });
+  if (req.phoneSaleNotificationRecordId) {
+    const errorCode = String(error.code || error.name || 'INTERNAL_ERROR');
+    const internalMessage = String(error.message || 'Unknown processing error').slice(0, 700);
+    await prisma.phoneSaleNotification.update({
+      where: { id: req.phoneSaleNotificationRecordId },
+      data: { status: 'REJECTED', errorMessage: `Processing failed (${errorCode}): ${internalMessage}`.slice(0, 1000) },
+    }).catch((recordError) => {
+      console.error('Could not record failed Moola sale notification:', {
+        notificationId: req.body?.notificationId,
+        attempt: req.body?.attempt,
+        errorCode: recordError.code || recordError.name,
+      });
+    });
+  }
   console.error('Phone distribution request failed:', {
     code: error.code || null,
     name: error.name || 'Error',
