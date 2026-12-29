@@ -37,6 +37,20 @@ function integrationAudit(tx, data) {
   } });
 }
 
+async function saleEventMatchesNotification(db, previousSale, { phoneId, agentId, saleId, imei }) {
+  if (!previousSale || previousSale.phoneId !== phoneId) return false;
+  if (previousSale.sellerMoolaAgentId) return previousSale.sellerMoolaAgentId === agentId;
+  if (!previousSale.sellerUserId) return false;
+
+  // A TC-held sale has exactly one seller in PhoneSaleEvent (the TC account).
+  // Confirm the partner-side identity through the persisted notification row.
+  const matchingNotification = await db.phoneSaleNotification.findFirst({
+    where: { saleId, imei, agentId, status: { in: ['PROCESSED', 'DUPLICATE'] } },
+    select: { id: true },
+  });
+  return Boolean(matchingNotification);
+}
+
 function normalizeAgentName(value) {
   return String(value || '')
     .normalize('NFKD')
@@ -297,9 +311,9 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   } });
   if (!phone) return reject(404, 'No registered phone matches sale.imei.');
   const externalEventId = `moola-sale:${saleId}`;
-  const previousSale = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
+  const previousSale = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerUserId: true, sellerMoolaAgentId: true } });
   if (previousSale) {
-    if (previousSale.phoneId !== phone.id || previousSale.sellerMoolaAgentId !== agentId) return reject(409, 'This sale ID was already used for a different phone or Moola Plus agent.');
+    if (!(await saleEventMatchesNotification(prisma, previousSale, { phoneId: phone.id, agentId, saleId, imei }))) return reject(409, 'This sale ID was already used for a different phone or seller.');
     await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
     return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
   }
@@ -321,10 +335,10 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     : legacyMatch?.matchedBy || 'partner-confirmed-sale-reconciled-from-current-stock-holder';
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const previousSale = await tx.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
+      const previousSale = await tx.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerUserId: true, sellerMoolaAgentId: true } });
       if (previousSale) {
-        if (previousSale.phoneId !== phone.id || previousSale.sellerMoolaAgentId !== agentId) {
-          await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'This sale ID was already used for a different phone or Moola Plus agent.' } });
+        if (!(await saleEventMatchesNotification(tx, previousSale, { phoneId: phone.id, agentId, saleId, imei }))) {
+          await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'This sale ID was already used for a different phone or seller.' } });
           return { conflict: true };
         }
         await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
@@ -337,7 +351,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
         create: { externalAgentId: agentId, name: resolution.agent.name || agentName, loginName: agentUsername || agentId },
         update: {},
       });
-      await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerUserId: accountSellerMatch?.id || null, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
+      await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerUserId: accountSellerMatch?.id || null, sellerMoolaAgentId: accountSellerMatch ? null : agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
       await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromUserId: phone.holderUserId, fromAgentId: phone.holderAgentId, fromMoolaAgentId: phone.holderMoolaAgentId, actorId: accountSellerMatch?.id || null, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
       await integrationAudit(tx, { actorId: accountSellerMatch?.id || null, action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy, sellerUserId: accountSellerMatch?.id || null, sellerUserRole: accountSellerMatch?.role || null, sellerUserMatchedBy: accountSellerMatch?.matchedBy || null, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
       await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
@@ -348,8 +362,8 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     return res.status(201).json({ accepted: true, duplicate: false, notificationId, attempt, phoneId: phone.id, status: 'PROCESSED' });
   } catch (error) {
     if (error.code === 'P2002') {
-      const existing = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerMoolaAgentId: true } });
-      if (existing?.phoneId === phone.id && existing?.sellerMoolaAgentId === agentId) {
+      const existing = await prisma.phoneSaleEvent.findUnique({ where: { externalEventId }, select: { phoneId: true, sellerUserId: true, sellerMoolaAgentId: true } });
+      if (await saleEventMatchesNotification(prisma, existing, { phoneId: phone.id, agentId, saleId, imei })) {
         await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
         return res.json({ accepted: true, duplicate: true, notificationId, attempt, phoneId: phone.id, status: 'DUPLICATE' });
       }
