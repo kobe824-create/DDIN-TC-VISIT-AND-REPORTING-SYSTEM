@@ -37,7 +37,12 @@ app.use('/api/v1/phone-distribution', router);
 app.use((error, _req, res, _next) => {
   if (res.headersSent) return;
   if (error?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Phone model images must be 5 MB or smaller.' });
-  console.error('Phone distribution request failed:', error.code || error.name);
+  console.error('Phone distribution request failed:', {
+    code: error.code || null,
+    name: error.name || 'Error',
+    message: error.message || 'Unknown error',
+    meta: error.meta || null,
+  });
   const status = error.status || (error.code === 'P2002' ? 409 : error.code === 'P2003' ? 400 : 500);
   const message = error.status ? error.message : error.code === 'P2002' ? 'A phone, model or account identifier already exists.' : error.code === 'P2003' ? 'A referenced record does not exist.' : 'Phone distribution request failed.';
   return res.status(status).json({ error: message });

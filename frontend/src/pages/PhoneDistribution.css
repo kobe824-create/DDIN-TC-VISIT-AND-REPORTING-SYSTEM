@@ -22,6 +22,10 @@
 .phone-audit-filters { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(160px, 1fr) repeat(2, minmax(130px, .75fr)) auto; align-items: end; gap: 9px; padding: 0 18px 15px; }
 .phone-audit-filters label { min-width: 0; }
 .phone-stat { display: grid; align-content: space-between; min-height: 105px; gap: 14px; padding: 17px; border-right: 1px solid #edf0f5; border-bottom: 1px solid #edf0f5; }
+.phone-stat-clickable { width: 100%; appearance: none; color: inherit; text-align: left; font: inherit; cursor: pointer; transition: background .16s ease, box-shadow .16s ease, transform .16s ease; }
+.phone-stat-clickable:hover { background: #fbfaff; box-shadow: inset 0 0 0 1px rgba(98, 76, 153, .16); }
+.phone-stat-clickable:focus-visible { position: relative; z-index: 1; outline: 3px solid rgba(217, 164, 65, .55); outline-offset: -3px; }
+.phone-stat-clickable small { color: #7663aa; font-size: 10px; font-weight: 700; }
 .phone-stat-0 { border-top: 3px solid #29245c; }
 .phone-stat-1 { border-top: 3px solid #079669; }
 .phone-stat-2 { border-top: 3px solid #d9a441; }
@@ -32,6 +36,15 @@
 .phone-stat strong { color: #252d4d; font-size: 25px; line-height: 1; }
 .phone-overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .phone-panel, .phone-form-panel { min-width: 0; padding: 20px; }
+.phone-recent-sales { overflow: hidden; }
+.phone-recent-sales .table-scroll { border: 1px solid #e9e8ef; border-radius: 9px; }
+.phone-recent-sales .data-table { min-width: 760px; }
+.phone-recent-sales .data-table td strong, .phone-dashboard-detail-modal .data-table td strong { display: block; color: #303a58; font-size: 12px; }
+.phone-recent-sales .data-table td small, .phone-dashboard-detail-modal .data-table td small { display: block; margin-top: 3px; color: #78839a; font-size: 10px; line-height: 1.4; }
+.phone-dashboard-detail-modal { width: min(1040px, 100%); }
+.phone-detail-table-scroll { margin-top: 14px; border: 1px solid #e9e8ef; border-radius: 9px; }
+.phone-dashboard-detail-modal .data-table { min-width: 760px; }
+.phone-dashboard-detail-modal .phone-table-footer { padding: 12px 0 0; }
 .phone-panel h2, .phone-form-panel h2 { margin: 0; color: #253052; font-size: 18px; font-weight: 720; }
 .phone-panel p, .phone-form-panel > p, .phone-panel-heading p { margin: 5px 0 0; color: #748097; font-size: 12px; line-height: 1.55; }
 .phone-panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 18px; }

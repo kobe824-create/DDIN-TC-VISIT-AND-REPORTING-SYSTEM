@@ -12,6 +12,9 @@ const { sendAccountSetupEmail } = require('../../../shared/onboarding-email');
 const router = express.Router();
 const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const phoneImageDir = path.resolve(process.env.PHONE_IMAGE_DIR || path.join(__dirname, '..', '..', 'uploads', 'phone-models'));
+const LIVE_AGENT_UAT_NAME = 'Live Agent UAT';
+const LIVE_AGENT_UAT_ID = '4';
+const LIVE_AGENT_UAT_DEMO_EVENT_ID = 'moola-sale:1';
 fs.mkdirSync(phoneImageDir, { recursive: true });
 function agentAllocationLimit() {
   const configured = Number.parseInt(process.env.PHONE_AGENT_ALLOCATION_LIMIT || '3', 10);
@@ -114,6 +117,27 @@ function httpError(status, message, code) {
   error.status = status;
   if (code) error.code = code;
   return error;
+}
+
+async function liveAgentUatSaleEventIds(client = prisma) {
+  const demoNotifications = await client.phoneSaleNotification.findMany({
+    where: { agentName: { equals: LIVE_AGENT_UAT_NAME, mode: 'insensitive' } },
+    select: { saleId: true },
+  });
+  return [...new Set([
+    LIVE_AGENT_UAT_DEMO_EVENT_ID,
+    ...demoNotifications.map(({ saleId }) => `moola-sale:${saleId}`),
+  ])];
+}
+
+function confirmedSaleWhere({ demoEventIds = [LIVE_AGENT_UAT_DEMO_EVENT_ID], phoneWhere = {} } = {}) {
+  return {
+    AND: [
+      { externalEventId: { notIn: demoEventIds } },
+      { OR: [{ sellerMoolaAgentId: null }, { sellerMoolaAgentId: { not: LIVE_AGENT_UAT_ID } }] },
+      ...(Object.keys(phoneWhere).length ? [{ phone: { is: phoneWhere } }] : []),
+    ],
+  };
 }
 
 async function writeAudit(tx, { actorId = null, action, resourceType, resourceId = null, before, after, context }) {
@@ -250,6 +274,10 @@ router.get('/dashboard', wrap(async (req, res) => {
     prisma.phone.groupBy({ by: ['modelId'], where, _count: { _all: true } }),
   ]);
   const statusCounts = Object.fromEntries(byStatus.map((row) => [row.status, row._count._all]));
+  const demoEventIds = req.user.role === 'ADMIN' ? await liveAgentUatSaleEventIds() : [LIVE_AGENT_UAT_DEMO_EVENT_ID];
+  const confirmedSales = req.user.role === 'ADMIN'
+    ? await prisma.phoneSaleEvent.count({ where: confirmedSaleWhere({ demoEventIds, phoneWhere: where }) })
+    : (statusCounts.SOLD || 0);
   const modelIds = models.map((row) => row.modelId);
   const modelRows = modelIds.length ? await prisma.phoneModel.findMany({ where: { id: { in: modelIds } }, select: { id: true, brand: true, name: true } }) : [];
   const modelNames = new Map(modelRows.map((model) => [model.id, `${model.brand} ${model.name}`]));
@@ -257,7 +285,7 @@ router.get('/dashboard', wrap(async (req, res) => {
     totalReceived: total,
     organizationStock: statusCounts.AVAILABLE || 0,
     assignedToPeople: statusCounts.ASSIGNED || 0,
-    sold: statusCounts.SOLD || 0,
+    sold: confirmedSales,
     returned: statusCounts.RETURNED || 0,
     damaged: statusCounts.DAMAGED || 0,
     lost: statusCounts.LOST || 0,
@@ -297,6 +325,176 @@ router.get('/dashboard', wrap(async (req, res) => {
     };
   }
   res.json({ counts, byModel: models.map((row) => ({ modelId: row.modelId, model: modelNames.get(row.modelId) || 'Unknown model', phones: row._count._all })), byHolder });
+}));
+
+router.get('/dashboard/details/:metric', requireRole('ADMIN'), wrap(async (req, res) => {
+  const metric = cleanText(req.params.metric, 50);
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedLimit = Number.parseInt(req.query.limit, 10);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 50) : 15;
+  const fromDate = parseDate(req.query.fromDate);
+  const toDate = endOfDate(req.query.toDate);
+  if (req.query.fromDate && !fromDate) throw httpError(400, 'fromDate must be a valid date.');
+  if (req.query.toDate && !toDate) throw httpError(400, 'toDate must be a valid date.');
+  const phoneWhere = {
+    ...(req.query.modelId ? { modelId: cleanText(req.query.modelId, 80) } : {}),
+    ...(fromDate || toDate ? { receivedAt: { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) } } : {}),
+  };
+  const phoneInclude = {
+    model: { select: { brand: true, name: true } },
+    holderUser: { select: { id: true, role: true, firstName: true, lastName: true, username: true } },
+    holderAgent: { select: { id: true, agentId: true, name: true } },
+    holderMoolaAgent: { select: { externalAgentId: true, loginName: true, name: true } },
+  };
+  const phoneRows = async (where, label) => {
+    const fullWhere = { AND: [phoneWhere, where] };
+    const [total, phones] = await Promise.all([
+      prisma.phone.count({ where: fullWhere }),
+      prisma.phone.findMany({ where: fullWhere, include: phoneInclude, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit }),
+    ]);
+    return {
+      label, total, page, limit, pages: Math.ceil(total / limit),
+      data: phones.map((phone) => ({
+        id: phone.id,
+        kind: 'phone',
+        status: phone.status,
+        model: phone.model,
+        imei: phone.imei,
+        imei2: phone.imei2,
+        serialNumber: phone.serialNumber,
+        holder: phone.holderUser
+          ? { id: phone.holderUser.id, role: phone.holderUser.role, name: `${phone.holderUser.firstName} ${phone.holderUser.lastName}`.trim() }
+          : phone.holderAgent
+            ? { id: phone.holderAgent.id, role: 'IREMBO_AGENT', name: phone.holderAgent.name, code: phone.holderAgent.agentId }
+            : phone.holderMoolaAgent
+              ? { id: phone.holderMoolaAgent.externalAgentId, role: 'MOOLA_PLUS_AGENT', name: phone.holderMoolaAgent.name, code: phone.holderMoolaAgent.loginName }
+              : null,
+        receivedAt: phone.receivedAt,
+        updatedAt: phone.updatedAt,
+      })),
+    };
+  };
+
+  const phoneMetrics = {
+    received: ['Phones received', {}],
+    organizationStock: ['Organization stock', { status: 'AVAILABLE' }],
+    assignedToTcs: ['Phones with TCs', { status: 'ASSIGNED', holderUser: { is: { role: 'TC' } } }],
+    assignedToChampions: ['Phones with Champions', { status: 'ASSIGNED', holderUser: { is: { role: 'PHONE_CHAMPION' } } }],
+    assignedToAgents: ['Phones with Agents', { status: 'ASSIGNED', OR: [{ holderAgentId: { not: null } }, { holderMoolaAgentId: { not: null } }] }],
+    returned: ['Returned phones', { status: 'RETURNED' }],
+    damagedLost: ['Damaged or lost phones', { status: { in: ['DAMAGED', 'LOST'] } }],
+  };
+  if (phoneMetrics[metric]) return res.json(await phoneRows(phoneMetrics[metric][1], phoneMetrics[metric][0]));
+
+  if (metric === 'sold') {
+    const demoEventIds = await liveAgentUatSaleEventIds();
+    const where = confirmedSaleWhere({ demoEventIds, phoneWhere });
+    const include = {
+      phone: { include: { model: { select: { brand: true, name: true } }, movements: {
+        orderBy: { createdAt: 'asc' },
+        include: {
+          fromUser: { select: { firstName: true, lastName: true, role: true } },
+          toUser: { select: { firstName: true, lastName: true, role: true } },
+          fromAgent: { select: { name: true } },
+          toAgent: { select: { name: true } },
+          fromMoolaAgent: { select: { name: true } },
+          toMoolaAgent: { select: { name: true } },
+        },
+      } } },
+      sellerUser: { select: { id: true, firstName: true, lastName: true, username: true, role: true } },
+      sellerAgent: { select: { id: true, name: true, agentId: true } },
+      sellerMoolaAgent: { select: { externalAgentId: true, name: true, loginName: true } },
+    };
+    const [total, events] = await Promise.all([
+      prisma.phoneSaleEvent.count({ where }),
+      prisma.phoneSaleEvent.findMany({ where, include, orderBy: [{ soldAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * limit, take: limit }),
+    ]);
+    const saleIds = [...new Set(events.map((event) => event.saleReference).filter(Boolean))];
+    const notifications = saleIds.length ? await prisma.phoneSaleNotification.findMany({
+      where: {
+        saleId: { in: saleIds },
+        status: { in: ['PROCESSED', 'DUPLICATE'] },
+        NOT: { agentName: { equals: LIVE_AGENT_UAT_NAME, mode: 'insensitive' } },
+      },
+      orderBy: [{ receivedAt: 'desc' }, { attempt: 'desc' }],
+      select: { saleId: true, agentId: true, agentName: true, agentCode: true, customerFirstName: true, customerLastName: true, customerMsisdn: true, deviceName: true, onboardDate: true, downPayment: true, loanAmount: true, storeName: true },
+    }) : [];
+    const notificationBySaleId = new Map();
+    for (const notification of notifications) if (!notificationBySaleId.has(notification.saleId)) notificationBySaleId.set(notification.saleId, notification);
+    const data = events.map((event) => {
+      const notification = notificationBySaleId.get(event.saleReference);
+      const raw = event.rawPayload && typeof event.rawPayload === 'object' ? event.rawPayload : {};
+      const customer = notification || raw.customer || {};
+      const customerName = notification
+        ? [notification.customerFirstName, notification.customerLastName].filter(Boolean).join(' ')
+        : [customer.firstName, customer.lastName].filter(Boolean).join(' ');
+      const seller = event.sellerUser
+        ? { id: event.sellerUser.id, role: event.sellerUser.role, name: `${event.sellerUser.firstName} ${event.sellerUser.lastName}`.trim(), username: event.sellerUser.username }
+        : event.sellerAgent
+          ? { id: event.sellerAgent.id, role: 'IREMBO_AGENT', name: event.sellerAgent.name, code: event.sellerAgent.agentId }
+          : event.sellerMoolaAgent
+            ? { id: event.sellerMoolaAgent.externalAgentId, role: 'MOOLA_PLUS_AGENT', name: event.sellerMoolaAgent.name, code: event.sellerMoolaAgent.loginName }
+            : null;
+      return {
+        id: event.id,
+        kind: 'sale',
+        phoneId: event.phoneId,
+        saleId: event.saleReference,
+        soldAt: event.soldAt,
+        seller,
+        customer: { name: customerName || 'Customer name not provided', msisdn: notification?.customerMsisdn || customer.msisdn || null },
+        downPayment: notification?.downPayment ?? raw.sale?.downPayment ?? null,
+        loanAmount: notification?.loanAmount ?? raw.sale?.loanAmount ?? null,
+        storeName: notification?.storeName || raw.sale?.storeName || null,
+        phone: {
+          status: event.phone.status,
+          model: event.phone.model,
+          imei: event.phone.imei,
+          imei2: event.phone.imei2,
+          serialNumber: event.phone.serialNumber,
+        },
+        movements: event.phone.movements.map((movement) => {
+          const from = movement.fromUser
+            ? `${movement.fromUser.firstName} ${movement.fromUser.lastName}`.trim()
+            : movement.fromAgent?.name || movement.fromMoolaAgent?.name;
+          const to = movement.toUser
+            ? `${movement.toUser.firstName} ${movement.toUser.lastName}`.trim()
+            : movement.toAgent?.name || movement.toMoolaAgent?.name;
+          return { id: movement.id, action: movement.action, createdAt: movement.createdAt, from: from || null, to: to || null, notes: movement.notes, status: movement.newStatus };
+        }),
+      };
+    });
+    return res.json({ label: 'Confirmed phone sales', total, page, limit, pages: Math.ceil(total / limit), data });
+  }
+
+  if (metric === 'pendingTransfers' || metric === 'rejectedTransfers') {
+    const status = metric === 'pendingTransfers' ? 'PENDING' : 'REJECTED';
+    const where = { status, ...(fromDate || toDate ? { requestedAt: { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) } } : {}) };
+    const include = {
+      senderUser: { select: { firstName: true, lastName: true, role: true } },
+      recipientUser: { select: { firstName: true, lastName: true, role: true } },
+      recipientAgent: { select: { name: true, agentId: true } },
+      recipientMoolaAgent: { select: { name: true, loginName: true } },
+      items: { include: { phone: { include: { model: { select: { brand: true, name: true } } } } } },
+    };
+    const [total, transfers] = await Promise.all([
+      prisma.phoneTransfer.count({ where }),
+      prisma.phoneTransfer.findMany({ where, include, orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * limit, take: limit }),
+    ]);
+    return res.json({ label: metric === 'pendingTransfers' ? 'Pending transfers' : 'Rejected transfers', total, page, limit, pages: Math.ceil(total / limit), data: transfers.map((transfer) => ({
+      id: transfer.id,
+      kind: 'transfer',
+      status: transfer.status,
+      requestedAt: transfer.requestedAt,
+      sender: transfer.senderUser ? `${transfer.senderUser.firstName} ${transfer.senderUser.lastName}`.trim() : '—',
+      recipient: transfer.recipientUser ? `${transfer.recipientUser.firstName} ${transfer.recipientUser.lastName}`.trim() : transfer.recipientMoolaAgent?.name || transfer.recipientAgent?.name || '—',
+      note: transfer.reviewNote || transfer.reason || null,
+      phones: transfer.items.map(({ phone }) => ({ model: phone.model, imei: phone.imei, serialNumber: phone.serialNumber })),
+    })) });
+  }
+
+  throw httpError(400, 'Choose a valid dashboard detail.');
 }));
 
 router.get('/dashboard/tc-stock', requireRole('ADMIN'), wrap(async (req, res) => {
@@ -408,12 +606,14 @@ router.get('/dashboard/tc-stock', requireRole('ADMIN'), wrap(async (req, res) =>
   const salesWhere = [];
   if (trackedUserIds.length) salesWhere.push({ sellerUserId: { in: trackedUserIds } });
   if (agentIds.size && transferredPhoneIds.length) salesWhere.push({ sellerMoolaAgentId: { in: [...agentIds] }, phoneId: { in: transferredPhoneIds } });
+  const demoSaleEventIds = new Set(await liveAgentUatSaleEventIds());
   const saleEvents = salesWhere.length ? await prisma.phoneSaleEvent.findMany({
     where: { OR: salesWhere },
-    select: { phoneId: true, sellerUserId: true, sellerMoolaAgentId: true, soldAt: true },
+    select: { externalEventId: true, phoneId: true, sellerUserId: true, sellerMoolaAgentId: true, soldAt: true },
   }) : [];
   const sales = new Map(tcIds.map((id) => [id, { byTc: 0, byChampions: 0, byAgents: 0 }]));
   for (const sale of saleEvents) {
+    if (sale.sellerMoolaAgentId === LIVE_AGENT_UAT_ID || demoSaleEventIds.has(sale.externalEventId)) continue;
     if (sale.sellerUserId && tcById.has(sale.sellerUserId)) {
       sales.get(sale.sellerUserId).byTc += 1;
       continue;
@@ -1168,7 +1368,7 @@ router.get('/sale-notifications', requireRole('ADMIN'), wrap(async (req, res) =>
   const requestedLimit = Number.parseInt(req.query.limit, 10);
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 25;
-  const where = {};
+  const where = { NOT: { agentName: { equals: LIVE_AGENT_UAT_NAME, mode: 'insensitive' } } };
   const status = cleanText(req.query.status, 40).toUpperCase();
   if (status) {
     if (!['RECEIVED', 'PROCESSED', 'DUPLICATE', 'REJECTED'].includes(status)) throw httpError(400, 'Choose a valid notification status.');
@@ -1185,24 +1385,52 @@ router.get('/sale-notifications', requireRole('ADMIN'), wrap(async (req, res) =>
     { saleId: { contains: search, mode: 'insensitive' } },
     { imei: { contains: search } },
   ];
-  const [total, data] = await Promise.all([
-    prisma.phoneSaleNotification.count({ where }),
-    prisma.phoneSaleNotification.findMany({
-      where,
-      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+  const groupSelection = {
+    by: ['notificationId'],
+    where,
+    _count: { _all: true },
+    _max: { receivedAt: true },
+  };
+  const [allGroups, groups] = await Promise.all([
+    prisma.phoneSaleNotification.groupBy(groupSelection),
+    prisma.phoneSaleNotification.groupBy({
+      ...groupSelection,
+      orderBy: { _max: { receivedAt: 'desc' } },
       skip: (page - 1) * limit,
       take: limit,
-      select: {
-        id: true, notificationId: true, attempt: true, agentId: true, agentCode: true, agentName: true, agentUsername: true,
-        customerFirstName: true, customerLastName: true, customerMsisdn: true, saleId: true, onboardDate: true,
-        deviceName: true, imei: true, loanTitle: true, downPayment: true, loanAmount: true,
-        storeName: true, storeAddress: true, repName: true, status: true, phoneId: true, errorMessage: true,
-        receivedAt: true, processedAt: true,
-      },
     }),
   ]);
+  const notificationIds = groups.map((group) => group.notificationId);
+  const attempts = notificationIds.length ? await prisma.phoneSaleNotification.findMany({
+    where: { AND: [where, { notificationId: { in: notificationIds } }] },
+    orderBy: [{ receivedAt: 'desc' }, { attempt: 'desc' }],
+    select: {
+      id: true, notificationId: true, attempt: true, agentId: true, agentCode: true, agentName: true, agentUsername: true,
+      customerFirstName: true, customerLastName: true, customerMsisdn: true, saleId: true, onboardDate: true,
+      deviceName: true, imei: true, loanTitle: true, downPayment: true, loanAmount: true,
+      storeName: true, storeAddress: true, repName: true, status: true, phoneId: true, errorMessage: true,
+      receivedAt: true, processedAt: true,
+    },
+  }) : [];
+  const attemptsByNotification = new Map();
+  for (const attemptRow of attempts) {
+    const rows = attemptsByNotification.get(attemptRow.notificationId) || [];
+    rows.push(attemptRow);
+    attemptsByNotification.set(attemptRow.notificationId, rows);
+  }
+  const countByNotification = new Map(groups.map((group) => [group.notificationId, group._count._all]));
+  const data = notificationIds.flatMap((id) => {
+    const rows = attemptsByNotification.get(id) || [];
+    if (!rows.length) return [];
+    const [latest, ...earlier] = rows;
+    return [{
+      ...latest,
+      attemptCount: countByNotification.get(id) || rows.length,
+      attempts: [latest, ...earlier].map((row) => ({ attempt: row.attempt, status: row.status, receivedAt: row.receivedAt, processedAt: row.processedAt, errorMessage: row.errorMessage })),
+    }];
+  });
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ data, total, page, limit, pages: Math.ceil(total / limit) });
+  res.json({ data, total: allGroups.length, page, limit, pages: Math.ceil(allGroups.length / limit), groupedBy: 'notificationId' });
 }));
 
 module.exports = router;

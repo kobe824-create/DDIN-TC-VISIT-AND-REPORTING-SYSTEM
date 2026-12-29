@@ -341,19 +341,29 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
           await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'REJECTED', errorMessage: 'This sale ID was already used for a different phone or seller.' } });
           return { conflict: true };
         }
+        await tx.phoneSaleNotification.updateMany({
+          where: { notificationId, id: { not: notification.id }, status: 'RECEIVED' },
+          data: { status: 'REJECTED', errorMessage: `Superseded by completed attempt ${attempt}.` },
+        });
         await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'DUPLICATE', phoneId: phone.id, processedAt: new Date() } });
         return { duplicate: true };
       }
       const claimed = await tx.phone.updateMany({ where: { id: phone.id, status: 'ASSIGNED', pendingTransferId: null, holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, data: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null } });
       if (claimed.count !== 1) throw Object.assign(new Error('The phone assignment changed while this sale was being processed.'), { status: 409 });
-      await tx.phoneMoolaAgent.upsert({
-        where: { externalAgentId: agentId },
-        create: { externalAgentId: agentId, name: resolution.agent.name || agentName, loginName: agentUsername || agentId },
-        update: {},
-      });
+      if (!accountSellerMatch) {
+        await tx.phoneMoolaAgent.upsert({
+          where: { externalAgentId: agentId },
+          create: { externalAgentId: agentId, name: resolution.agent.name || agentName, loginName: agentUsername || agentId },
+          update: {},
+        });
+      }
       await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerUserId: accountSellerMatch?.id || null, sellerMoolaAgentId: accountSellerMatch ? null : agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
       await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromUserId: phone.holderUserId, fromAgentId: phone.holderAgentId, fromMoolaAgentId: phone.holderMoolaAgentId, actorId: accountSellerMatch?.id || null, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
       await integrationAudit(tx, { actorId: accountSellerMatch?.id || null, action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy, sellerUserId: accountSellerMatch?.id || null, sellerUserRole: accountSellerMatch?.role || null, sellerUserMatchedBy: accountSellerMatch?.matchedBy || null, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
+      await tx.phoneSaleNotification.updateMany({
+        where: { notificationId, id: { not: notification.id }, status: 'RECEIVED' },
+        data: { status: 'REJECTED', errorMessage: `Superseded by completed attempt ${attempt}.` },
+      });
       await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
       return { processed: true };
     }, { maxWait: 10000, timeout: 30000 });
@@ -370,7 +380,37 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
       return reject(409, 'This sale ID has already been recorded.');
     }
     if (error.status === 409) return reject(409, error.message);
-    throw error;
+    const errorCode = String(error.code || error.name || 'INTERNAL_ERROR');
+    const internalMessage = String(error.message || 'Unknown processing error').slice(0, 700);
+    console.error('Moola sale notification processing failed:', {
+      notificationId,
+      attempt,
+      saleId,
+      agentId,
+      phoneId: phone.id,
+      errorCode,
+      errorMessage: internalMessage,
+      databaseMeta: error.meta || null,
+    });
+    await prisma.phoneSaleNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: 'REJECTED',
+        errorMessage: `Processing failed (${errorCode}): ${internalMessage}`.slice(0, 1000),
+      },
+    }).catch((recordError) => {
+      console.error('Could not record failed Moola sale notification:', {
+        notificationId, attempt, errorCode: recordError.code || recordError.name,
+      });
+    });
+    return res.status(500).json({
+      accepted: false,
+      duplicate: false,
+      notificationId,
+      attempt,
+      status: 'RETRY',
+      error: 'Phone sale could not be applied. This attempt can be safely retried with the same payload.',
+    });
   }
 }));
 
