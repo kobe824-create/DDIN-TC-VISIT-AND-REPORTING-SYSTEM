@@ -73,6 +73,15 @@ function parseTcRows(upload) {
   return { records: records.filter((record) => !duplicateRecords.has(record)), errors, rowCount: sheet.length - 1 };
 }
 
+function canResetAdminPasswords(user) {
+  if (user?.role !== 'ADMIN') return false;
+  const isDeveloperDdinIdentity = (value) => {
+    const identity = String(value || '').trim().toLowerCase();
+    return identity === 'developer@ddin' || /^developer@ddin(?:\.[a-z0-9-]+)+$/.test(identity);
+  };
+  return isDeveloperDdinIdentity(user.username) || isDeveloperDdinIdentity(user.email);
+}
+
 async function analyzeTcImport(upload) {
   const parsed = parseTcRows(upload);
   const districts = await prisma.territory.findMany({ where: { type: 'DISTRICT' }, select: { id: true, name: true, code: true } });
@@ -225,7 +234,17 @@ router.get('/', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (req, 
     select: { id: true, username: true, email: true, role: true, firstName: true, lastName: true, phoneNumber: true, gender: true, educationLevel: true, isActive: true, mustChangePassword: true, createdAt: true }
   });
 
-  res.json({ data: users, total, page, limit, pages });
+  const requester = req.user.role === 'ADMIN'
+    ? await prisma.user.findUnique({ where: { id: req.user.id }, select: { username: true, email: true, role: true } })
+    : null;
+  res.json({
+    data: users,
+    total,
+    page,
+    limit,
+    pages,
+    permissions: { canResetAdminPasswords: canResetAdminPasswords(requester) },
+  });
 });
 
 router.get('/:id', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (req, res) => {
@@ -239,9 +258,14 @@ router.get('/:id', authenticateToken, requireRole('ADMIN', 'MANAGER'), async (re
 
 router.post('/:id/reset-password', authenticateToken, requireRole('ADMIN'), async (req, res) => {
   try {
-    const target = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true, username: true, role: true } });
+    const [target, requester] = await Promise.all([
+      prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true, username: true, role: true } }),
+      prisma.user.findUnique({ where: { id: req.user.id }, select: { username: true, email: true, role: true } }),
+    ]);
     if (!target) return res.status(404).json({ error: 'User not found.' });
-    if (target.role !== 'TC') return res.status(400).json({ error: 'Password reset is available here for TC accounts only.' });
+    if (target.role !== 'TC' && !(target.role === 'ADMIN' && canResetAdminPasswords(requester))) {
+      return res.status(403).json({ error: 'You do not have permission to reset this account password.' });
+    }
 
     const temporaryPassword = crypto.randomBytes(18).toString('base64url');
     const passwordHash = await bcrypt.hash(temporaryPassword, 12);

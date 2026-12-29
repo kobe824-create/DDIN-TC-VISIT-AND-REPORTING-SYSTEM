@@ -242,6 +242,12 @@ export default function PhoneDistribution() {
   ], [isAdmin, isTc]);
   const [tab, setTab] = useState('overview');
   const [dashboard, setDashboard] = useState(null);
+  const [tcOverviewRows, setTcOverviewRows] = useState([]);
+  const [tcOverviewMeta, setTcOverviewMeta] = useState({ total: 0, page: 1, pages: 0 });
+  const [tcOverviewSearch, setTcOverviewSearch] = useState('');
+  const [tcOverviewPage, setTcOverviewPage] = useState(1);
+  const [tcOverviewLoading, setTcOverviewLoading] = useState(false);
+  const [tcOverviewError, setTcOverviewError] = useState('');
   const [models, setModels] = useState([]);
   const [inventory, setInventory] = useState([]);
   const [inventoryMeta, setInventoryMeta] = useState({ total: 0, page: 1, pages: 0 });
@@ -286,11 +292,23 @@ export default function PhoneDistribution() {
   const [transferStatus, setTransferStatus] = useState('');
   const [transferSearch, setTransferSearch] = useState('');
   const refreshRef = useRef(() => {});
+  const tcOverviewRequestRef = useRef(0);
 
   const loadDashboard = useCallback(async () => {
     const { data } = await api.get(`${ROOT}/dashboard`, { params: { fromDate: filters.fromDate || undefined, toDate: filters.toDate || undefined, modelId: filters.modelId || undefined } });
     setDashboard(data);
   }, [filters.fromDate, filters.toDate, filters.modelId]);
+
+  const loadTcOverview = useCallback(async (requestedPage = tcOverviewPage, search = tcOverviewSearch) => {
+    if (!isAdmin) return;
+    const requestId = ++tcOverviewRequestRef.current;
+    const { data } = await api.get(`${ROOT}/dashboard/tc-stock`, {
+      params: { page: requestedPage, limit: 15, search: search.trim() || undefined },
+    });
+    if (requestId !== tcOverviewRequestRef.current) return;
+    setTcOverviewRows(data.data || []);
+    setTcOverviewMeta({ total: data.total || 0, page: data.page || requestedPage, pages: data.pages || 0 });
+  }, [isAdmin, tcOverviewPage, tcOverviewSearch]);
 
   const loadInventory = useCallback(async (requestedPage = page) => {
     const { data } = await api.get(`${ROOT}/inventory`, { params: { ...filters, page: requestedPage, limit: 25 } });
@@ -338,6 +356,18 @@ export default function PhoneDistribution() {
   useEffect(() => { setPage(1); }, [filters]);
   useEffect(() => { loadInventory(page).catch((err) => setError(err.response?.data?.error || 'Could not load inventory.')); }, [loadInventory, page]);
   useEffect(() => { loadTransfers().catch((err) => setError(err.response?.data?.error || 'Could not load transfers.')); }, [loadTransfers]);
+  useEffect(() => {
+    if (tab !== 'overview' || !isAdmin) return;
+    let active = true;
+    setTcOverviewLoading(true);
+    setTcOverviewError('');
+    const timer = window.setTimeout(() => {
+      loadTcOverview().catch((err) => {
+        if (active) setTcOverviewError(err.response?.data?.error || 'Could not load TC stock and activity.');
+      }).finally(() => { if (active) setTcOverviewLoading(false); });
+    }, tcOverviewSearch.trim() ? 220 : 0);
+    return () => { active = false; tcOverviewRequestRef.current += 1; window.clearTimeout(timer); };
+  }, [isAdmin, loadTcOverview, tab, tcOverviewSearch]);
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
@@ -617,22 +647,32 @@ export default function PhoneDistribution() {
     ['Pending transfers', dashboard?.counts?.pendingTransfers], ['Rejected transfers', dashboard?.counts?.rejectedTransfers],
   ].filter(([, value]) => value !== undefined);
 
+  const tcSalesTotal = tcOverviewRows.reduce((total, row) => total + Number(row.sales?.total || 0), 0);
+  const tcStockTotal = tcOverviewRows.reduce((total, row) => total + Number(row.currentStock || 0), 0);
+
   useEffect(() => { if (!tabs.some((item) => item.id === tab)) setTab('overview'); }, [tab, tabs]);
 
   return <div className="page phone-distribution-page">
-    <PageHeader title="Macye Macye Phone Distribution" subtitle="Track each phone from receipt through every handoff and its confirmed sale." actions={<button className="btn btn-secondary" onClick={() => refresh()} disabled={loading}><RefreshCw size={16} />Refresh</button>} />
+    <PageHeader title="Macye Macye Phone Distribution" subtitle="Track each phone from receipt through every handoff and its confirmed sale." actions={<button className="btn btn-secondary" onClick={async () => { await refresh(); if (isAdmin && tab === 'overview') await loadTcOverview().catch((err) => setTcOverviewError(err.response?.data?.error || 'Could not load TC stock and activity.')); }} disabled={loading}><RefreshCw size={16} />Refresh</button>} />
     <div className="phone-module-note"><Smartphone size={20} /><div><strong>Stock and distribution workspace</strong><span>Sales are recorded only when the connected sales system sends a confirmed sale event.</span></div></div>
     <nav className="phone-tabs" aria-label="Phone distribution pages">{tabs.map((item) => <button key={item.id} className={tab === item.id ? 'is-active' : ''} onClick={() => setTab(item.id)}>{item.label}</button>)}</nav>
     {error && <div className="alert alert-error" role="alert">{error}<button className="btn btn-ghost btn-sm" onClick={() => refresh()}>Retry</button></div>}
     {loading && !dashboard ? <LoadingState type="cards" /> : <>
       {tab === 'overview' && <>
+        <section className="phone-overview-intro"><div className="phone-overview-brand-mark"><Smartphone size={22} /></div><div><span className="section-kicker">MOOLA PLUS · STOCK CONTROL</span><h2>Phone stock at a glance</h2><p>Follow stock from the central store through each TC and Champion, with confirmed sales kept alongside current balances.</p></div>{isAdmin && <div className="phone-overview-summary"><span>{tcOverviewMeta.total.toLocaleString()} TCs</span><strong>{tcSalesTotal.toLocaleString()} sales on this page</strong></div>}</section>
         <section className="surface-card phone-overview-filters"><label>Received from<input className="input" type="date" value={filters.fromDate} onChange={(event) => updateFilter('fromDate', event.target.value)} /></label><label>Received to<input className="input" type="date" value={filters.toDate} onChange={(event) => updateFilter('toDate', event.target.value)} /></label><label>Model<select className="input" value={filters.modelId} onChange={(event) => updateFilter('modelId', event.target.value)}><option value="">All models</option>{models.map((model) => <option key={model.id} value={model.id}>{modelName(model)}</option>)}</select></label></section>
-        <section className="phone-stat-grid">{statTiles.map(([label, value]) => <article className="phone-stat" key={label}><span>{label}</span><strong>{Number(value || 0).toLocaleString()}</strong></article>)}</section>
+        <section className="phone-stat-grid">{statTiles.map(([label, value], index) => <article className={`phone-stat phone-stat-${index % 5}`} key={label}><span>{label}</span><strong>{Number(value || 0).toLocaleString()}</strong></article>)}</section>
+        {isAdmin && <section className="surface-card phone-panel phone-tc-stock-card"><div className="phone-panel-heading"><div><span className="section-kicker">FIELD TEAM STOCK</span><h2>TC stock and sales</h2><p>Every TC is listed, including accounts with no phones in hand. Current balances are separate from completed activity.</p></div><span className="phone-count-chip">{tcStockTotal.toLocaleString()} phones held on this page</span></div>
+          <div className="phone-tc-toolbar"><label className="phone-search"><Search size={17} /><input className="input" type="search" value={tcOverviewSearch} onChange={(event) => { setTcOverviewSearch(event.target.value); setTcOverviewPage(1); }} placeholder="Search TC name, username or email" /></label><span className="phone-result-count">{tcOverviewMeta.total.toLocaleString()} TCs</span></div>
+          {tcOverviewError && <div className="phone-inline-error" role="alert">{tcOverviewError}<button className="btn btn-secondary btn-sm" onClick={() => loadTcOverview().catch((err) => setTcOverviewError(err.response?.data?.error || 'Could not load TC stock and activity.'))}>Retry</button></div>}
+          <div className="table-scroll phone-tc-table-scroll"><table className="data-table phone-tc-stock-table"><thead><tr><th>Territory coordinator</th><th>TC stock</th><th>Champion stock</th><th>Sent to Champions</th><th>Sent to TCs</th><th>Sent to Agents</th><th>Sales by TC</th><th>Sales by Champions</th><th>Agent sales</th></tr></thead><tbody>{tcOverviewRows.map((tc) => <tr key={tc.id}><td><div className="phone-tc-person"><strong>{tc.name}</strong><small>@{tc.username} · {(tc.districts || []).join(', ') || 'No district assigned'}</small><span className={`phone-tc-account-state ${tc.isActive ? 'is-active' : ''}`}>{tc.isActive ? 'Active account' : 'Inactive account'}</span></div></td><td><strong className="phone-table-number">{tc.currentStock}</strong></td><td>{tc.championStock}</td><td>{tc.handoffs.toChampions}</td><td>{tc.handoffs.toTcs}</td><td>{tc.handoffs.toAgents}</td><td>{tc.sales.byTc}</td><td>{tc.sales.byChampions}</td><td>{tc.sales.byAgents}</td></tr>)}{!tcOverviewLoading && !tcOverviewRows.length && <tr><td colSpan="9"><EmptyState title="No TCs found" message={tcOverviewSearch ? 'Try another name, username or email.' : 'TC accounts will appear here when they are registered.'} /></td></tr>}</tbody></table>{tcOverviewLoading && <div className="phone-table-loading">Updating TC stock and sales…</div>}</div>
+          <footer className="phone-table-footer"><span>Showing page {tcOverviewMeta.page} of {Math.max(tcOverviewMeta.pages, 1)} · Handoffs and sales are completed lifetime totals. Agent sales follow the accepted handoff record.</span><div><button className="btn btn-secondary btn-sm" disabled={tcOverviewMeta.page <= 1 || tcOverviewLoading} onClick={() => setTcOverviewPage((value) => value - 1)}>Previous</button><button className="btn btn-secondary btn-sm" disabled={!tcOverviewMeta.pages || tcOverviewMeta.page >= tcOverviewMeta.pages || tcOverviewLoading} onClick={() => setTcOverviewPage((value) => value + 1)}>Next</button></div></footer>
+        </section>}
         <section className="phone-overview-grid">
           <article className="surface-card phone-panel"><div className="phone-panel-heading"><div><span className="section-kicker">STOCK BREAKDOWN</span><h2>Phones by model</h2></div><button className="btn btn-secondary btn-sm" onClick={() => setTab('inventory')}>Open inventory</button></div>
             {dashboard?.byModel?.length ? <div className="phone-breakdown">{dashboard.byModel.map((item) => <div key={item.modelId}><span>{item.model}</span><strong>{item.phones}</strong></div>)}</div> : <p className="phone-empty-inline">No phones have been received yet.</p>}
           </article>
-          {isAdmin && <article className="surface-card phone-panel"><div className="phone-panel-heading"><div><span className="section-kicker">CURRENT ALLOCATION</span><h2>By holder</h2></div></div>
+          {isAdmin && <article className="surface-card phone-panel"><div className="phone-panel-heading"><div><span className="section-kicker">CURRENT ALLOCATION</span><h2>Where stock is held</h2><p>A quick split of phones currently assigned across the distribution network.</p></div></div>
             <div className="phone-holder-groups">{[['TCs', dashboard?.byHolder?.tcs], ['Champions', dashboard?.byHolder?.champions], ['Agents', dashboard?.byHolder?.agents]].map(([label, rows]) => <div key={label}><h3>{label}</h3>{rows?.length ? rows.slice(0, 8).map((person) => <p key={person.id}><span>{person.name || personName(person)}</span><strong>{person.phones}</strong></p>) : <small>No phones assigned</small>}</div>)}</div>
           </article>}
         </section>

@@ -299,6 +299,172 @@ router.get('/dashboard', wrap(async (req, res) => {
   res.json({ counts, byModel: models.map((row) => ({ modelId: row.modelId, model: modelNames.get(row.modelId) || 'Unknown model', phones: row._count._all })), byHolder });
 }));
 
+router.get('/dashboard/tc-stock', requireRole('ADMIN'), wrap(async (req, res) => {
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedLimit = Number.parseInt(req.query.limit, 10);
+  const safePage = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 100) : 20;
+  const search = cleanText(req.query.search, 120);
+  const where = { role: 'TC' };
+  if (search) where.OR = [
+    { firstName: { contains: search, mode: 'insensitive' } },
+    { lastName: { contains: search, mode: 'insensitive' } },
+    { username: { contains: search, mode: 'insensitive' } },
+    { email: { contains: search, mode: 'insensitive' } },
+  ];
+
+  const total = await prisma.user.count({ where });
+  const pages = Math.ceil(total / limit);
+  const page = Math.min(safePage, Math.max(pages, 1));
+  const tcs = await prisma.user.findMany({
+    where,
+    skip: (page - 1) * limit,
+    take: limit,
+    orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }, { id: 'asc' }],
+    select: { id: true, firstName: true, lastName: true, username: true, isActive: true },
+  });
+  if (!tcs.length) return res.json({ data: [], total, page, limit, pages });
+
+  const tcIds = tcs.map((tc) => tc.id);
+  const [territoryAssignments, championAssignments] = await Promise.all([
+    prisma.tcTerritoryAssignment.findMany({
+      where: { tcId: { in: tcIds }, isActive: true },
+      select: { tcId: true, territory: { select: { name: true } } },
+      orderBy: { assignedAt: 'asc' },
+    }),
+    prisma.phoneChampionAssignment.findMany({
+      where: { tcId: { in: tcIds } },
+      select: { tcId: true, championId: true, isActive: true, createdAt: true, endedAt: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+  ]);
+
+  const assignmentHistoryByChampion = new Map();
+  const activeTcByChampion = new Map();
+  for (const assignment of championAssignments) {
+    if (!assignmentHistoryByChampion.has(assignment.championId)) assignmentHistoryByChampion.set(assignment.championId, []);
+    assignmentHistoryByChampion.get(assignment.championId).push(assignment);
+    if (assignment.isActive) {
+      const previous = activeTcByChampion.get(assignment.championId);
+      if (!previous || previous.createdAt < assignment.createdAt) activeTcByChampion.set(assignment.championId, assignment);
+    }
+  }
+  const championIds = [...assignmentHistoryByChampion.keys()];
+  const trackedUserIds = [...new Set([...tcIds, ...championIds])];
+  const [holderCounts, transfers] = await Promise.all([
+    prisma.phone.groupBy({
+      by: ['holderUserId'],
+      where: { status: 'ASSIGNED', holderUserId: { in: trackedUserIds } },
+      _count: { _all: true },
+    }),
+    prisma.phoneTransfer.findMany({
+      where: { status: 'ACCEPTED', senderUserId: { in: trackedUserIds } },
+      select: {
+        senderUserId: true,
+        recipientUserId: true,
+        recipientUser: { select: { role: true } },
+        recipientAgentId: true,
+        recipientMoolaAgentId: true,
+        requestedAt: true,
+        items: { select: { phoneId: true } },
+      },
+      orderBy: { requestedAt: 'asc' },
+    }),
+  ]);
+
+  const phonesByUser = new Map(holderCounts.map((row) => [row.holderUserId, row._count._all]));
+  const tcById = new Map(tcs.map((tc) => [tc.id, tc]));
+  const assignmentAt = (championId, date) => {
+    const matches = (assignmentHistoryByChampion.get(championId) || []).filter((assignment) =>
+      assignment.createdAt <= date && (!assignment.endedAt || assignment.endedAt >= date));
+    return matches.at(-1) || null;
+  };
+  const handoffs = new Map(tcIds.map((id) => [id, { toChampions: 0, toTcs: 0, toAgents: 0 }]));
+  const agentHandoffsByPhone = new Map();
+  const agentIds = new Set();
+  const recordTcHandoff = (senderId, kind, count, at) => {
+    const tcId = tcById.has(senderId) ? senderId : assignmentAt(senderId, at)?.tcId;
+    if (!tcId || !handoffs.has(tcId)) return;
+    handoffs.get(tcId)[kind] += count;
+  };
+  for (const transfer of transfers) {
+    const itemCount = transfer.items.length;
+    if (transfer.recipientMoolaAgentId || transfer.recipientAgentId) {
+      recordTcHandoff(transfer.senderUserId, 'toAgents', itemCount, transfer.requestedAt);
+      if (transfer.recipientMoolaAgentId) agentIds.add(transfer.recipientMoolaAgentId);
+      for (const item of transfer.items) {
+        const candidates = agentHandoffsByPhone.get(item.phoneId) || [];
+        candidates.push({ sellerId: transfer.recipientMoolaAgentId, senderId: transfer.senderUserId, requestedAt: transfer.requestedAt });
+        agentHandoffsByPhone.set(item.phoneId, candidates);
+      }
+    } else if (transfer.recipientUserId && transfer.recipientUser?.role === 'TC') {
+      recordTcHandoff(transfer.senderUserId, 'toTcs', itemCount, transfer.requestedAt);
+    } else if (transfer.recipientUserId && ['PHONE_CHAMPION', 'CHAMPION'].includes(transfer.recipientUser?.role)) {
+      recordTcHandoff(transfer.senderUserId, 'toChampions', itemCount, transfer.requestedAt);
+    }
+  }
+
+  const transferredPhoneIds = [...agentHandoffsByPhone.keys()];
+  const salesWhere = [];
+  if (trackedUserIds.length) salesWhere.push({ sellerUserId: { in: trackedUserIds } });
+  if (agentIds.size && transferredPhoneIds.length) salesWhere.push({ sellerMoolaAgentId: { in: [...agentIds] }, phoneId: { in: transferredPhoneIds } });
+  const saleEvents = salesWhere.length ? await prisma.phoneSaleEvent.findMany({
+    where: { OR: salesWhere },
+    select: { phoneId: true, sellerUserId: true, sellerMoolaAgentId: true, soldAt: true },
+  }) : [];
+  const sales = new Map(tcIds.map((id) => [id, { byTc: 0, byChampions: 0, byAgents: 0 }]));
+  for (const sale of saleEvents) {
+    if (sale.sellerUserId && tcById.has(sale.sellerUserId)) {
+      sales.get(sale.sellerUserId).byTc += 1;
+      continue;
+    }
+    if (sale.sellerUserId && assignmentHistoryByChampion.has(sale.sellerUserId)) {
+      const assignment = assignmentAt(sale.sellerUserId, sale.soldAt);
+      if (assignment && sales.has(assignment.tcId)) sales.get(assignment.tcId).byChampions += 1;
+      continue;
+    }
+    if (sale.sellerMoolaAgentId) {
+      const candidate = (agentHandoffsByPhone.get(sale.phoneId) || [])
+        .filter((handoff) => handoff.sellerId === sale.sellerMoolaAgentId && handoff.requestedAt <= sale.soldAt)
+        .sort((left, right) => right.requestedAt - left.requestedAt)[0];
+      if (!candidate) continue;
+      const tcId = tcById.has(candidate.senderId) ? candidate.senderId : assignmentAt(candidate.senderId, candidate.requestedAt)?.tcId;
+      if (tcId && sales.has(tcId)) sales.get(tcId).byAgents += 1;
+    }
+  }
+
+  const territoryNames = new Map();
+  for (const assignment of territoryAssignments) {
+    const names = territoryNames.get(assignment.tcId) || [];
+    if (!names.includes(assignment.territory.name)) names.push(assignment.territory.name);
+    territoryNames.set(assignment.tcId, names);
+  }
+  const championStockByTc = new Map(tcIds.map((id) => [id, 0]));
+  for (const [championId, assignment] of activeTcByChampion) {
+    if (championStockByTc.has(assignment.tcId)) championStockByTc.set(assignment.tcId, championStockByTc.get(assignment.tcId) + (phonesByUser.get(championId) || 0));
+  }
+
+  res.json({
+    data: tcs.map((tc) => {
+      const handoff = handoffs.get(tc.id);
+      const sale = sales.get(tc.id);
+      return {
+        ...tc,
+        name: `${tc.firstName} ${tc.lastName}`.trim(),
+        districts: territoryNames.get(tc.id) || [],
+        currentStock: phonesByUser.get(tc.id) || 0,
+        championStock: championStockByTc.get(tc.id) || 0,
+        handoffs: { ...handoff, total: handoff.toChampions + handoff.toTcs + handoff.toAgents },
+        sales: { ...sale, total: sale.byTc + sale.byChampions + sale.byAgents },
+      };
+    }),
+    total,
+    page,
+    limit,
+    pages,
+  });
+}));
+
 router.get('/models', wrap(async (req, res) => {
   const models = await prisma.phoneModel.findMany({
     where: req.user.role === 'ADMIN' ? {} : { isActive: true },
