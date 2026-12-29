@@ -292,6 +292,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   };
   const phone = await prisma.phone.findFirst({ where: { OR: [{ imei }, { imei2: imei }] }, select: {
     id: true, status: true, pendingTransferId: true, holderUserId: true, holderAgentId: true, holderMoolaAgentId: true,
+    holderUser: { select: { id: true, role: true, firstName: true, lastName: true, username: true, phoneNumber: true, isActive: true } },
     holderAgent: { select: { id: true, agentId: true, name: true, phoneNumber: true, status: true, isOnHold: true, territory: { select: { name: true } }, sector: { select: { name: true } } } },
   } });
   if (!phone) return reject(404, 'No registered phone matches sale.imei.');
@@ -305,6 +306,14 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   const moolaAgent = await prisma.phoneMoolaAgent.findUnique({ where: { externalAgentId: agentId }, select: { name: true, phoneNumber: true, district: true, sector: true, isOnHold: true } });
   const directMoolaHolder = phone.holderMoolaAgentId === agentId && !phone.holderUserId && !phone.holderAgentId;
   const legacyMatch = directMoolaHolder ? null : await matchLegacyMoolaHolder(phone, moolaAgent, resolution.agent, agentName);
+  // The integration notification identifies the seller in the partner's system,
+  // while local inventory records the stock holder. TCs and Champions can also
+  // sell from their own account, so preserve that local seller identity when
+  // the signed notification consumes a phone they currently hold.
+  const accountSellerMatch = phone.holderUserId && phone.holderUser?.id === phone.holderUserId
+    && ['TC', 'PHONE_CHAMPION', 'CHAMPION'].includes(phone.holderUser.role)
+    ? { id: phone.holderUserId, role: phone.holderUser.role, matchedBy: 'current-stock-holder-account' }
+    : null;
   if (phone.status !== 'ASSIGNED') return reject(409, `This phone is ${String(phone.status || 'not assigned').toLowerCase()} and cannot be recorded as a new sale.`);
   if (phone.pendingTransferId) return reject(409, 'This phone has a pending stock transfer. Cancel or resolve the transfer, then retry the same notification attempt.');
   const holderMatchedBy = directMoolaHolder
@@ -328,9 +337,9 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
         create: { externalAgentId: agentId, name: resolution.agent.name || agentName, loginName: agentUsername || agentId },
         update: {},
       });
-      await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
-      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromUserId: phone.holderUserId, fromAgentId: phone.holderAgentId, fromMoolaAgentId: phone.holderMoolaAgentId, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
-      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
+      await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerUserId: accountSellerMatch?.id || null, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
+      await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromUserId: phone.holderUserId, fromAgentId: phone.holderAgentId, fromMoolaAgentId: phone.holderMoolaAgentId, actorId: accountSellerMatch?.id || null, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
+      await integrationAudit(tx, { actorId: accountSellerMatch?.id || null, action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderUserId: phone.holderUserId, holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderUserId: null, holderAgentId: null, holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy, sellerUserId: accountSellerMatch?.id || null, sellerUserRole: accountSellerMatch?.role || null, sellerUserMatchedBy: accountSellerMatch?.matchedBy || null, customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
       await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
       return { processed: true };
     }, { maxWait: 10000, timeout: 30000 });
