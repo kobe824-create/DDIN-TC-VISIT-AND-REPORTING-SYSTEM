@@ -77,7 +77,7 @@ function canResetAdminPasswords(user) {
   if (user?.role !== 'ADMIN') return false;
   const isDeveloperDdinIdentity = (value) => {
     const identity = String(value || '').trim().toLowerCase();
-    return identity === 'developer@ddin' || /^developer@ddin(?:\.[a-z0-9-]+)+$/.test(identity);
+    return identity === 'developer@ddin';
   };
   return isDeveloperDdinIdentity(user.username) || isDeveloperDdinIdentity(user.email);
 }
