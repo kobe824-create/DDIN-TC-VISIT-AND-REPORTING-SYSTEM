@@ -38,7 +38,13 @@ function integrationAudit(tx, data) {
 }
 
 function normalizeAgentName(value) {
-  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .toLocaleLowerCase();
 }
 
 function normalizeAgentPhone(value) {
@@ -48,30 +54,37 @@ function normalizeAgentPhone(value) {
   return digits;
 }
 
-function normalizeArea(value) {
-  return String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-}
-
-function matchesLegacyMoolaHolder(phone, moolaAgent, directoryAgent, notificationName) {
+async function matchLegacyMoolaHolder(phone, moolaAgent, directoryAgent, notificationName) {
   const localHolder = phone.holderAgent;
-  if (!localHolder || phone.holderUserId || phone.holderMoolaAgentId || !phone.holderAgentId) return false;
-  if (localHolder.status !== 'ACTIVE' || localHolder.isOnHold || moolaAgent?.isOnHold) return false;
+  if (!localHolder || phone.holderUserId || phone.holderMoolaAgentId || !phone.holderAgentId) return null;
+  if (localHolder.status !== 'ACTIVE' || localHolder.isOnHold || moolaAgent?.isOnHold) return null;
 
-  const externalName = moolaAgent?.name || directoryAgent?.name || notificationName;
+  const directoryName = normalizeAgentName(directoryAgent?.name);
+  const eventName = normalizeAgentName(notificationName);
+  if (!directoryName || directoryName !== eventName) return null;
+
   const localName = normalizeAgentName(localHolder.name);
-  if (!localName || localName !== normalizeAgentName(externalName) || localName !== normalizeAgentName(notificationName)) return false;
-
   const externalPhone = normalizeAgentPhone(moolaAgent?.phoneNumber || directoryAgent?.phoneNumber || directoryAgent?.phone || directoryAgent?.msisdn);
   const localPhone = normalizeAgentPhone(localHolder.phoneNumber);
-  if (!externalPhone || !localPhone || externalPhone !== localPhone) return false;
+  if (externalPhone && localPhone && externalPhone === localPhone) {
+    return { matchedBy: 'verified-agent-id-and-phone' };
+  }
 
-  const externalDistrict = normalizeArea(moolaAgent?.district || directoryAgent?.district || directoryAgent?.districtName);
-  const localDistrict = normalizeArea(localHolder.territory?.name);
-  if (externalDistrict && localDistrict && externalDistrict !== localDistrict) return false;
-  const externalSector = normalizeArea(moolaAgent?.sector || directoryAgent?.sector || directoryAgent?.sectorName);
-  const localSector = normalizeArea(localHolder.sector?.name);
-  if (externalSector && localSector && externalSector !== localSector) return false;
-  return true;
+  // Older stock rows point at the local Agent table. DDIN's ID lookup endpoint
+  // only returns { id, name }, so use the ID-verified notification name to
+  // bridge a unique active local profile. Location is deliberately excluded:
+  // relocation updates can make a correct holder's saved territory stale.
+  const acceptedNames = new Set([directoryName, eventName, normalizeAgentName(moolaAgent?.name)].filter(Boolean));
+  if (!localName || !acceptedNames.has(localName)) return null;
+  const sameNameAgents = await prisma.agent.findMany({
+    where: { status: 'ACTIVE', name: { equals: localHolder.name, mode: 'insensitive' } },
+    select: { id: true, name: true },
+  });
+  const normalizedMatches = sameNameAgents.filter((candidate) => normalizeAgentName(candidate.name) === localName);
+  if (normalizedMatches.length === 1 && normalizedMatches[0].id === localHolder.id) {
+    return { matchedBy: 'verified-agent-id-and-unique-active-name' };
+  }
+  return null;
 }
 
 router.post('/sales', verifySalesSignature, wrap(async (req, res) => {
@@ -222,6 +235,20 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
     return res.status(422).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: resolution.reason });
   }
 
+  // The partner's `agent.id` is the DDIN ID. Bind it to the accompanying name
+  // before using it to reconcile a legacy local Agent holder.
+  if (normalizeAgentName(resolution.agent?.name) !== normalizeAgentName(agentName)) {
+    const message = 'The supplied agent ID and agent name do not identify the same DDIN agent.';
+    const rejectedData = { agentId, agentCode, agentName, agentUsername, status: 'REJECTED', errorMessage: message, rawPayload: payload };
+    if (notification) await prisma.phoneSaleNotification.update({ where: { id: notification.id }, data: rejectedData });
+    else await prisma.phoneSaleNotification.create({ data: {
+      notificationId, attempt, ...rejectedData, customerFirstName, customerLastName, customerMsisdn,
+      saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
+      storeName, storeAddress, repName,
+    } });
+    return res.status(422).json({ accepted: false, duplicate: false, notificationId, attempt, status: 'REJECTED', error: message });
+  }
+
   const notificationData = {
     agentId, agentCode, agentName, agentUsername, customerFirstName, customerLastName, customerMsisdn,
     saleId, onboardDate, deviceName, imei, loanTitle, downPayment: downPayment.toFixed(2), loanAmount: loanAmount.toFixed(2),
@@ -277,9 +304,12 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
   }
   const moolaAgent = await prisma.phoneMoolaAgent.findUnique({ where: { externalAgentId: agentId }, select: { name: true, phoneNumber: true, district: true, sector: true, isOnHold: true } });
   const directMoolaHolder = phone.holderMoolaAgentId === agentId && !phone.holderUserId && !phone.holderAgentId;
-  const legacyMoolaHolder = matchesLegacyMoolaHolder(phone, moolaAgent, resolution.agent, agentName);
-  if (phone.status !== 'ASSIGNED' || phone.pendingTransferId || (!directMoolaHolder && !legacyMoolaHolder)) {
-    return reject(409, 'This phone is not currently assigned to the Moola Plus agent in this notification.');
+  const legacyMatch = directMoolaHolder ? null : await matchLegacyMoolaHolder(phone, moolaAgent, resolution.agent, agentName);
+  const legacyMoolaHolder = Boolean(legacyMatch);
+  if (phone.status !== 'ASSIGNED') return reject(409, `This phone is ${String(phone.status || 'not assigned').toLowerCase()} and cannot be recorded as a new sale.`);
+  if (phone.pendingTransferId) return reject(409, 'This phone has a pending stock transfer. Cancel or resolve the transfer, then retry the same notification attempt.');
+  if (!directMoolaHolder && !legacyMoolaHolder) {
+    return reject(409, 'The phone is assigned to a different holder, or its legacy agent profile could not be uniquely matched to this DDIN agent ID. Check the current phone holder and Moola Plus agent profile, then retry the same notification attempt.');
   }
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -296,7 +326,7 @@ router.post('/sale-notifications', verifySalesSignature, wrap(async (req, res) =
       if (claimed.count !== 1) throw Object.assign(new Error('The phone assignment changed while this sale was being processed.'), { status: 409 });
       await tx.phoneSaleEvent.create({ data: { externalEventId, phoneId: phone.id, sellerMoolaAgentId: agentId, saleReference: saleId, soldAt: onboardDate, rawPayload: payload } });
       await tx.phoneMovement.create({ data: { phoneId: phone.id, action: 'SOLD_EXTERNALLY', fromAgentId: legacyMoolaHolder ? phone.holderAgentId : null, fromMoolaAgentId: directMoolaHolder ? agentId : null, previousStatus: 'ASSIGNED', newStatus: 'SOLD', notes: `Sale ${saleId}` } });
-      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy: legacyMoolaHolder ? 'verified-legacy-agent-name-phone-territory' : 'moola-plus-id', customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
+      await integrationAudit(tx, { action: 'MOOLA_PLUS_PHONE_SOLD', resourceType: 'Phone', resourceId: phone.id, before: { status: 'ASSIGNED', holderAgentId: phone.holderAgentId, holderMoolaAgentId: phone.holderMoolaAgentId }, after: { status: 'SOLD', holderMoolaAgentId: null }, context: { notificationId, attempt, saleId, agentId, agentCode, agentUsername, agentLookupMatchedBy: resolution.matchedBy, holderMatchedBy: legacyMatch?.matchedBy || 'moola-plus-id', customerMsisdn, deviceName, loanTitle, downPayment, loanAmount, storeName } });
       await tx.phoneSaleNotification.update({ where: { id: notification.id }, data: { status: 'PROCESSED', phoneId: phone.id, processedAt: new Date() } });
       return { processed: true };
     }, { maxWait: 10000, timeout: 30000 });
